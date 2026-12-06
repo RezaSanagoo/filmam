@@ -14,6 +14,13 @@ const DEFAULT_PREFS = {
   showRating: true,
   showBadges: true,
   autoNext: true,
+  skip: 10,           // seconds for the back/forward buttons and arrow keys
+  subSize: 100,       // subtitle size, percent
+  subColor: "#ffffff",
+  subBg: 45,          // subtitle background opacity, percent
+  subPos: 90,         // subtitle line, percent from the top
+  subFont: "peyda",   // peyda | tahoma | arial
+  autoLock: true,     // lock the hidden section when leaving it
 };
 
 const PREFS_KEY = "filmam.prefs";

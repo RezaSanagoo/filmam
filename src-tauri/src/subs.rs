@@ -8,6 +8,7 @@ use serde::Serialize;
 #[derive(Debug, Serialize)]
 pub struct Subtitle {
     pub label: String,
+    pub path: String,
     pub lang: String,
     pub vtt: String,
 }
@@ -71,6 +72,33 @@ pub fn ass_to_vtt(ass: &str) -> String {
     out
 }
 
+/// Reads one subtitle file (SRT, VTT, ASS or SSA) and turns it into WebVTT.
+pub fn load(p: &Path) -> Option<Subtitle> {
+    let ext = p.extension().and_then(|x| x.to_str()).unwrap_or("").to_lowercase();
+    if !matches!(ext.as_str(), "srt" | "vtt" | "ass" | "ssa") {
+        return None;
+    }
+    let bytes = std::fs::read(p).ok()?;
+    if bytes.len() > 5 * 1024 * 1024 {
+        return None;
+    }
+    let text = decode(&bytes);
+    let sstem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+    let lower = sstem.to_lowercase();
+    let persian = lower.contains("fa") || lower.contains("per") || text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
+    let vtt = match ext.as_str() {
+        "vtt" => text,
+        "srt" => srt_to_vtt(&text),
+        _ => ass_to_vtt(&text),
+    };
+    Some(Subtitle {
+        label: if persian { "فارسی".into() } else { "زیرنویس".into() },
+        lang: if persian { "fa".into() } else { "en".into() },
+        path: p.to_string_lossy().to_string(),
+        vtt,
+    })
+}
+
 /// Subtitle files whose names start with the video's name (or all of them if the video is
 /// alone in its folder).
 pub fn find(video: &Path) -> Vec<Subtitle> {
@@ -89,30 +117,18 @@ pub fn find(video: &Path) -> Vec<Subtitle> {
         }
     }
     let mut out = Vec::new();
-    for (p, ext) in cands {
+    for (p, _) in cands {
         let sstem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
         if !sstem.to_lowercase().starts_with(&stem) && videos > 1 {
             continue;
         }
-        let Ok(bytes) = std::fs::read(&p) else { continue };
-        if bytes.len() > 5 * 1024 * 1024 {
-            continue;
+        if let Some(mut sub) = load(&p) {
+            let extra = sstem.get(stem.len()..).unwrap_or("").trim_matches(|c: char| c == '.' || c == '_' || c == '-' || c == ' ');
+            if !extra.is_empty() && sstem.to_lowercase().starts_with(&stem) {
+                sub.label = extra.to_string();
+            }
+            out.push(sub);
         }
-        let text = decode(&bytes);
-        let lower = sstem.to_lowercase();
-        let persian = lower.contains("fa") || lower.contains("per") || text.chars().any(|c| ('\u{0600}'..='\u{06FF}').contains(&c));
-        let vtt = match ext.as_str() {
-            "vtt" => text,
-            "srt" => srt_to_vtt(&text),
-            _ => ass_to_vtt(&text),
-        };
-        let extra = sstem.get(stem.len()..).unwrap_or("").trim_matches(|c: char| c == '.' || c == '_' || c == '-' || c == ' ');
-        let label = if extra.is_empty() {
-            if persian { "فارسی".to_string() } else { "زیرنویس".to_string() }
-        } else {
-            extra.to_string()
-        };
-        out.push(Subtitle { label, lang: if persian { "fa".into() } else { "en".into() }, vtt });
     }
     // Persian first.
     out.sort_by_key(|s| s.lang != "fa");

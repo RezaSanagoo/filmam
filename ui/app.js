@@ -10,6 +10,8 @@ const S = {
   page: "home",
   detailId: null,
   titles: [],
+  hiddenTitles: [],
+  lock: { has_password: false, unlocked: false },
   stats: {},
   cont: [],
   prefs: loadPrefs(),
@@ -19,6 +21,7 @@ const S = {
     series: { genre: "", sort: "added", chips: new Set() },
     favorites: { genre: "", sort: "added", chips: new Set() },
     search: { genre: "", sort: "rating", chips: new Set() },
+    hidden: { genre: "", sort: "added", chips: new Set() },
   },
   season: {},
   heroId: null,
@@ -111,10 +114,12 @@ function confirmBox(text, okText = "بله") {
   });
 }
 
-function setBackdrop(poster) {
+function setBackdrop(poster, backdrop) {
   const b = $("#backdrop");
-  if (poster) {
-    b.style.backgroundImage = `url("${posterUrl(poster)}")`;
+  const pic = backdrop || poster;
+  b.classList.toggle("sharp", !!backdrop);
+  if (pic) {
+    b.style.backgroundImage = `url("${posterUrl(pic)}")`;
     b.style.opacity = "";
   } else {
     b.style.opacity = "0";
@@ -123,7 +128,9 @@ function setBackdrop(poster) {
 
 // ===================== data =====================
 async function loadData() {
-  const [titles, stats, cont] = await Promise.all([invoke("titles_list"), invoke("stats"), invoke("continue_list")]);
+  const [titles, stats, cont, lock] = await Promise.all([invoke("titles_list", { hidden: false }), invoke("stats"), invoke("continue_list"), invoke("lock_status")]);
+  S.lock = lock;
+  S.hiddenTitles = lock.unlocked ? await invoke("titles_list", { hidden: true }).catch(() => []) : [];
   S.titles = titles;
   S.stats = stats;
   S.cont = cont;
@@ -137,6 +144,7 @@ function renderSidebar() {
   const fav = S.titles.filter((t) => t.favorite).length;
   $("#c-fav").textContent = fav || "";
   $("#c-recent").textContent = S.cont.length || "";
+  $("#c-hidden").innerHTML = S.lock.unlocked ? (st.hidden || "") : S.lock.has_password ? icon("lock") : "";
   $("#stats-card").innerHTML = st.files
     ? `<b>${st.movies}</b> فیلم · <b>${st.series}</b> سریال<br>${st.files} فایل · ${fmtSize(st.size)}${st.notfound ? `<br><span style="color:var(--warn)">${st.notfound} عنوان بدون اطلاعات IMDb</span>` : ""}`
     : "هنوز پوشه‌ای اضافه نشده است";
@@ -194,10 +202,22 @@ function contCard(c) {
   </div>`;
 }
 
+const findTitle = (id) => S.titles.find((x) => x.id === id) || S.hiddenTitles.find((x) => x.id === id);
+
 // ===================== navigation =====================
-const TITLES = { home: "خانه", movies: "فیلم‌ها", series: "سریال‌ها", favorites: "علاقه‌مندی‌ها", recent: "ادامهٔ تماشا", folders: "پوشه‌ها", settings: "تنظیمات و ظاهر", search: "نتایج جستجو" };
+const TITLES = { hidden: "بخش مخفی", home: "خانه", movies: "فیلم‌ها", series: "سریال‌ها", favorites: "علاقه‌مندی‌ها", recent: "ادامهٔ تماشا", folders: "پوشه‌ها", settings: "تنظیمات و ظاهر", search: "نتایج جستجو" };
+
+function inHiddenArea(page, id) {
+  return page === "hidden" || (page === "detail" && S.hiddenTitles.some((x) => x.id === id));
+}
 
 function go(page, opts = {}) {
+  // Leaving the hidden section locks it again.
+  if (S.prefs.autoLock && S.lock.unlocked && inHiddenArea(S.page, S.detailId) && !inHiddenArea(page, opts.id ?? S.detailId)) {
+    invoke("lock_lock");
+    S.lock.unlocked = false;
+    S.hiddenTitles = [];
+  }
   if (page !== "detail") S.from = page;
   S.page = page;
   if (opts.id != null) S.detailId = opts.id;
@@ -214,11 +234,11 @@ function render() {
   renderSidebar();
   const p = S.page;
   if (p !== "detail" && p !== "home") setBackdrop(null);
-  ({ home: renderHome, movies: renderGrid, series: renderGrid, favorites: renderGrid, search: renderGrid, recent: renderRecent, folders: renderFolders, settings: renderSettings, detail: renderDetail }[p] || renderHome)();
+  ({ hidden: renderHidden, home: renderHome, movies: renderGrid, series: renderGrid, favorites: renderGrid, search: renderGrid, recent: renderRecent, folders: renderFolders, settings: renderSettings, detail: renderDetail }[p] || renderHome)();
 }
 function page_title() {
   if (S.page === "detail") {
-    const t = S.titles.find((x) => x.id === S.detailId);
+    const t = findTitle(S.detailId);
     return t ? (t.kind === "series" ? "سریال" : "فیلم") : "";
   }
   return TITLES[S.page] || "";
@@ -255,7 +275,8 @@ function heroHtml(t, { detail = false, full = null } = {}) {
     t.kind === "series" ? `<span class="dot">${t.seasons || 1} فصل · ${t.files} قسمت</span>` : "",
     t.certificate ? `<span class="dot"><span class="tag outline ltr">${esc(t.certificate)}</span></span>` : "",
   ].filter(Boolean).join("");
-  const plot = (full || t).plot ? `<p class="plot">${esc((full || t).plot)}</p>` : "";
+  const src = full || t;
+  const plot = src.plot_fa ? `<p class="plot fa">${esc(src.plot_fa)}</p>` : src.plot ? `<p class="plot">${esc(src.plot)}</p>` : "";
   const resume = full ? resumeTarget(full) : null;
   const playLabel = resume?.position > 30 ? `ادامه از ${fmtTime(resume.position)}` : t.kind === "series" && resume?.episode != null ? `پخش فصل ${resume.season || 1} قسمت ${resume.episode}` : "پخش";
   return `<div class="hero">
@@ -297,7 +318,7 @@ function renderHome() {
     return;
   }
   const hero = pickHero();
-  setBackdrop(hero.poster);
+  setBackdrop(hero.poster, hero.backdrop);
   const by = (f, n = 24) => [...S.titles].sort(f).slice(0, n);
   const recentAdded = by((a, b) => (b.added_at || "").localeCompare(a.added_at || "") || b.id - a.id);
   const top = by((a, b) => (b.rating || 0) - (a.rating || 0)).filter((t) => t.rating);
@@ -328,7 +349,7 @@ const CHIPS = [
 
 function filtered(page) {
   const f = S.filters[page];
-  let list = S.titles;
+  let list = page === "hidden" ? S.hiddenTitles : S.titles;
   if (page === "movies") list = list.filter((t) => t.kind === "movie");
   if (page === "series") list = list.filter((t) => t.kind === "series");
   if (page === "favorites") list = list.filter((t) => t.favorite);
@@ -361,13 +382,16 @@ function renderGrid() {
   const page = S.page;
   const f = S.filters[page];
   const list = filtered(page);
-  const genres = [...new Set(S.titles.filter((t) => page !== "movies" || t.kind === "movie").filter((t) => page !== "series" || t.kind === "series").flatMap(genresOf))].sort((a, b) => genreFa(a).localeCompare(genreFa(b), "fa"));
-  if (!S.titles.length) {
-    content.innerHTML = emptyLibrary();
+  const base = page === "hidden" ? S.hiddenTitles : S.titles;
+  const genres = [...new Set(base.filter((t) => page !== "movies" || t.kind === "movie").filter((t) => page !== "series" || t.kind === "series").flatMap(genresOf))].sort((a, b) => genreFa(a).localeCompare(genreFa(b), "fa"));
+  if (!base.length) {
+    content.innerHTML = page === "hidden"
+      ? `${hiddenBar()}<div class="empty"><div class="big">${icon("lock")}</div><h2>بخش مخفی خالی است</h2><p>در صفحهٔ هر فیلم یا سریال، از دکمهٔ ویرایش گزینهٔ «انتقال به بخش مخفی» را بزنید.</p></div>`
+      : emptyLibrary();
     return;
   }
   const sorts = [["added", "تازه‌ها"], ["rating", "امتیاز"], ["year", "سال"], ["name", "نام"], ["played", "اخیراً دیده"]];
-  content.innerHTML = `<div class="toolbar">
+  content.innerHTML = `${page === "hidden" ? hiddenBar() : ""}<div class="toolbar">
       <select class="input" id="f-genre" style="width:170px"><option value="">همهٔ ژانرها</option>${genres.map((g) => `<option value="${esc(g)}" ${g === f.genre ? "selected" : ""}>${esc(genreFa(g))}</option>`).join("")}</select>
       <div class="chips">${CHIPS.map(([k, l]) => `<button class="chip ${f.chips.has(k) ? "on" : ""}" data-chip="${k}">${l}</button>`).join("")}</div>
       <div class="grow"></div>
@@ -414,9 +438,9 @@ async function renderDetail() {
   }
   if (S.page !== "detail" || S.detailId !== id) return;
   detailFull = full;
-  const t = { ...(S.titles.find((x) => x.id === id) || {}), ...full, files: full.files.length };
+  const t = { ...(findTitle(id) || {}), ...full, files: full.files.length };
   t.seasons = new Set(full.files.map((f) => f.season || 1)).size;
-  setBackdrop(t.poster);
+  setBackdrop(t.poster, t.backdrop);
   const isSeries = t.kind === "series";
   let body = "";
   if (isSeries) {
@@ -477,6 +501,7 @@ function editMenu() {
       <button class="btn" data-m="refresh" ${t.imdb_id ? "" : "disabled"}>${icon("refresh")}دریافت دوبارهٔ اطلاعات و پوستر</button>
       <button class="btn" data-m="poster">${icon("image")}انتخاب پوستر از روی کامپیوتر</button>
       <button class="btn" data-m="imdb" ${t.imdb_id ? "" : "disabled"}>${icon("external")}باز کردن صفحهٔ IMDb</button>
+      <button class="btn" data-m="hide">${icon(t.hidden ? "unlock" : "lock")}${t.hidden ? "خارج کردن از بخش مخفی" : "انتقال به بخش مخفی (با رمز)"}</button>
       <button class="btn" data-m="watched">${icon("eye")}علامت همه به‌عنوان ${t.files.every((f) => f.watched) ? "ندیده" : "دیده‌شده"}</button>
       <hr style="border:0;border-top:1px solid var(--line);width:100%;margin:2px 0">
       <div style="display:grid;grid-template-columns:1fr 110px 130px;gap:10px;align-items:end">
@@ -497,6 +522,14 @@ function editMenu() {
         await call("poster_set_file", { titleId: t.id, path });
       }
       if (what === "imdb") return call("open_imdb", { imdbId: t.imdb_id });
+      if (what === "hide") {
+        m.close();
+        if (!(await ensureUnlocked())) return;
+        await call("title_set_hidden", { id: t.id, hidden: !t.hidden });
+        toast(t.hidden ? "از بخش مخفی خارج شد" : "به بخش مخفی منتقل شد", "ok");
+        await loadData();
+        return go(t.hidden ? "hidden" : S.from === "hidden" ? "home" : S.from || "home");
+      }
       if (what === "watched") await call("title_set_watched", { id: t.id, watched: !t.files.every((f) => f.watched) });
       if (what === "clear") { if (!(await confirmBox("اطلاعات و پوستر این عنوان پاک شود؟"))) return; await call("meta_clear", { titleId: t.id }); }
       if (what === "save") {
@@ -577,11 +610,12 @@ async function renderFolders() {
     </div>
     <div class="panel">
       <h3>اطلاعات IMDb</h3>
-      <p class="muted">پوستر، امتیاز، ژانر، خلاصهٔ داستان و بازیگران از IMDb گرفته می‌شود و نیازی به کلید ندارد. اگر اینترنت محدود است، پروکسی را در تنظیمات وارد کنید.</p>
+      <p class="muted">امتیاز، ژانر، خلاصهٔ داستان و بازیگران از IMDb گرفته می‌شود. اگر کلید TMDB را در تنظیمات وارد کنید، پوستر، تصویر پس‌زمینه و خلاصهٔ فارسی از TMDB گرفته می‌شود و نام‌های فارسی هم پیدا می‌شوند.</p>
       <div style="display:flex;gap:10px;flex-wrap:wrap">
         <button class="btn primary" data-act="meta-missing">${icon("download")}دریافت برای عنوان‌های جدید${S.stats.pending ? ` (${S.stats.pending})` : ""}</button>
         <button class="btn" data-act="meta-retry">${icon("refresh")}تلاش دوباره برای پیدانشده‌ها${S.stats.notfound ? ` (${S.stats.notfound})` : ""}</button>
         <button class="btn" data-act="meta-all">${icon("refresh")}به‌روزرسانی همه (امتیازها)</button>
+        <button class="btn" data-act="meta-tmdb">${icon("image")}پوستر و پس‌زمینه از TMDB${S.stats.no_tmdb ? ` (${S.stats.no_tmdb})` : ""}</button>
       </div>
     </div>`;
   $$("[data-hint]").forEach((s) => (s.onchange = async () => {
@@ -626,11 +660,11 @@ async function addFolder() {
 async function maybeFetchMeta() {
   const s = await invoke("settings_get");
   if (s.auto_meta === "0") return;
-  if ((await invoke("stats")).pending > 0) startMeta(false);
+  if ((await invoke("stats")).pending > 0) startMeta("pending");
 }
 
-async function startMeta(all) {
-  const started = await call("meta_fetch", { all });
+async function startMeta(mode) {
+  const started = await call("meta_fetch", { mode });
   if (!started) toast("دریافت اطلاعات در حال انجام است");
 }
 
@@ -670,7 +704,7 @@ async function renderSettings() {
   const s = await invoke("settings_get");
   if (S.page !== "settings") return;
   const p = S.prefs;
-  const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${p[key] === v ? "on" : ""}" data-pref="${key}" data-v="${v}">${l}</button>`).join("")}</div>`;
+  const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${String(p[key]) === String(v) ? "on" : ""}" data-pref="${key}" data-v="${v}">${l}</button>`).join("")}</div>`;
   const tog = (key) => `<label class="toggle"><input type="checkbox" data-tog="${key}" ${p[key] ? "checked" : ""}><i></i></label>`;
   const row = (title, sub, ctl) => `<div class="set-row"><div class="lbl"><b>${title}</b>${sub ? `<small>${sub}</small>` : ""}</div>${ctl}</div>`;
   content.innerHTML = `<div style="max-width:860px">
@@ -689,12 +723,18 @@ async function renderSettings() {
     <div class="panel"><h3>پخش</h3><p class="muted">پخش‌کنندهٔ داخلی بیشتر فایل‌های MP4 و MKV با تصویر H.264 را پخش می‌کند. برای فایل‌هایی با صدای AC3/DTS، چند صدا (دوبله و اصلی) یا HEVC بهتر است با برنامهٔ سیستم (مثل VLC یا PotPlayer) پخش شوند.</p>
       ${row("پخش‌کنندهٔ پیش‌فرض", "", seg("player", [["internal", "داخلی فیلمام"], ["system", "برنامهٔ پیش‌فرض ویندوز"]]))}
       ${row("پخش خودکار قسمت بعد", "در سریال‌ها", tog("autoNext"))}
+      ${row("پرش عقب و جلو", "دکمه‌های پلیر و کلیدهای ← →", seg("skip", [[5, "۵ ثانیه"], [10, "۱۰ ثانیه"], [15, "۱۵ ثانیه"], [30, "۳۰ ثانیه"], [60, "۱ دقیقه"]]))}
     </div>
     <div class="panel"><h3>اینترنت و IMDb</h3><p class="muted">اگر IMDb باز نمی‌شود، آدرس پروکسی (مثلاً برنامهٔ VPN روی <span class="ltr">127.0.0.1:10809</span>) را وارد کنید. خالی بماند از تنظیم پروکسی ویندوز استفاده می‌شود.</p>
       ${row("پروکسی", "", `<input class="input ltr" id="proxy" style="width:240px" placeholder="127.0.0.1:10809" value="${esc(s.proxy || "")}"><button class="btn" id="proxy-test">آزمایش</button><button class="btn primary" id="proxy-save">ذخیره</button>`)}
+      ${row("کلید TMDB", "برای پوستر، پس‌زمینه و خلاصهٔ فارسی. رایگان از themoviedb.org ← Settings ← API", `<input class="input ltr" id="tmdb" style="width:240px" placeholder="API Key یا Read Access Token" value="${esc(s.tmdb_key || "")}"><button class="btn" id="tmdb-test">آزمایش</button><button class="btn primary" id="tmdb-save">ذخیره</button>`)}
       ${row("دریافت خودکار اطلاعات", "بعد از اسکن، برای عنوان‌های جدید", `<label class="toggle"><input type="checkbox" id="auto-meta" ${s.auto_meta === "0" ? "" : "checked"}><i></i></label>`)}
     </div>
-    <div class="panel"><h3>دربارهٔ فیلمام</h3><p class="muted" style="margin:0">نسخهٔ ۰٫۱ · کلیدهای میانبر پخش‌کننده: فاصله (پخش/مکث)، ← → (۱۰ ثانیه)، ↑ ↓ (صدا)، F (تمام‌صفحه)، N (قسمت بعد)، Esc (بستن).</p></div>
+    <div class="panel"><h3>بخش مخفی</h3><p class="muted">عنوان‌های مخفی فقط با رمز دیده می‌شوند.</p>
+      ${row("قفل خودکار", "با بیرون رفتن از بخش مخفی دوباره قفل شود", tog("autoLock"))}
+      ${row("رمز", S.lock.has_password ? "رمز گذاشته شده است" : "هنوز رمزی گذاشته نشده", S.lock.has_password ? `<button class="btn" id="cp">تغییر رمز</button>` : `<button class="btn" data-go="hidden">گذاشتن رمز</button>`)}
+    </div>
+    <div class="panel"><h3>دربارهٔ فیلمام</h3><p class="muted" style="margin:0">نسخهٔ ۰٫۲ · کلیدهای میانبر پخش‌کننده: فاصله (پخش/مکث)، ← → (پرش)، ↑ ↓ (صدا)، X (سرعت ۲ برابر)، [ ] (کم و زیاد کردن سرعت)، C (زیرنویس)، G و H (جلو و عقب بردن زیرنویس)، F (تمام‌صفحه)، N (قسمت بعد)، Esc (بستن).</p></div>
   </div>`;
   $$("[data-pref]").forEach((b) => (b.onclick = () => setPref(b.dataset.pref, b.dataset.v)));
   $$("[data-tog]").forEach((c) => (c.onchange = () => setPref(c.dataset.tog, c.checked)));
@@ -706,10 +746,20 @@ async function renderSettings() {
     try { const n = await invoke("proxy_test", { proxy: $("#proxy").value }); toast(n ? "اتصال به IMDb برقرار است" : "IMDb پاسخ داد اما نتیجه‌ای نبود", "ok"); } catch (e) { toast(String(e), "err"); }
   };
   $("#proxy-save").onclick = async () => { await call("settings_set", { key: "proxy", value: $("#proxy").value }); toast("ذخیره شد", "ok"); };
+  $("#tmdb-test").onclick = async () => {
+    toast("در حال آزمایش…");
+    try { const ok = await invoke("tmdb_test", { key: $("#tmdb").value }); toast(ok ? "کلید TMDB کار می‌کند" : "TMDB پاسخ داد اما نتیجه‌ای نبود", ok ? "ok" : ""); } catch (e) { toast(String(e), "err"); }
+  };
+  $("#tmdb-save").onclick = async () => {
+    await call("settings_set", { key: "tmdb_key", value: $("#tmdb").value });
+    toast("ذخیره شد. برای گرفتن پوسترهای TMDB به صفحهٔ پوشه‌ها بروید.", "ok");
+  };
+  $("#cp") && ($("#cp").onclick = changePassword);
   $("#auto-meta").onchange = (e) => call("settings_set", { key: "auto_meta", value: e.target.checked ? "1" : "0" });
 }
 
 function setPref(key, value) {
+  if (typeof DEFAULT_PREFS[key] === "number" && typeof value === "string") value = Number(value);
   S.prefs[key] = value;
   savePrefs(S.prefs);
   applyPrefs(S.prefs);
@@ -744,26 +794,55 @@ async function refreshQuiet() {
   else if (S.page === "home") renderHome();
 }
 
+const SUB_COLORS = ["#ffffff", "#ffe066", "#7df9ff", "#a6ff8f", "#ffb3d9"];
+const SUB_FONTS = { peyda: "Peyda, Tahoma, sans-serif", tahoma: "Tahoma, sans-serif", arial: "Arial, sans-serif" };
+
+/** Subtitle look from the preferences, as a ::cue rule. */
+function applySubStyle() {
+  let st = $("#cue-style");
+  if (!st) {
+    st = document.createElement("style");
+    st.id = "cue-style";
+    document.head.append(st);
+  }
+  const p = S.prefs;
+  const rem = (1.7 * p.subSize) / 100;
+  st.textContent = `.player video::cue { font-size: ${rem}rem; color: ${p.subColor}; font-family: ${SUB_FONTS[p.subFont] || SUB_FONTS.peyda};
+    background: rgb(0 0 0 / ${p.subBg / 100}); text-shadow: 0 0 4px #000, 0 0 2px #000; }`;
+}
+
 function openPlayer(info) {
   closePlayer(true);
+  applySubStyle();
   const el = document.createElement("div");
   el.className = "player";
   el.tabIndex = -1;
+  const skip = S.prefs.skip;
   el.innerHTML = `
     <div class="ptop">
       <button class="btn glass icon" data-p="close" title="بستن (Esc)">${icon("x")}</button>
       <div class="t"><b>${esc(info.title)}</b><small>${esc(info.subtitle || info.path.split(/[\\/]/).pop())}</small></div>
-      ${info.subs.length ? `<select class="input" data-p="subs" style="width:170px"><option value="-1">بدون زیرنویس</option>${info.subs.map((s, i) => `<option value="${i}" ${i === 0 ? "selected" : ""}>زیرنویس: ${esc(s.label)}</option>`).join("")}</select>` : ""}
+      <button class="btn glass speed" data-p="speed" title="سرعت دو برابر (X)">۲x</button>
+      <button class="btn glass" data-p="subs" title="زیرنویس (C)">${icon("cc")}زیرنویس</button>
       ${info.prev ? `<button class="btn glass" data-p="prev">قسمت قبل</button>` : ""}
       ${info.next ? `<button class="btn glass" data-p="next">قسمت بعد ${icon("skip")}</button>` : ""}
       <button class="btn glass" data-p="ext" title="پخش با برنامهٔ سیستم">${icon("external")}برنامهٔ سیستم</button>
       <button class="btn glass icon" data-p="fs" title="تمام‌صفحه (F)">${icon("tv")}</button>
     </div>
-    <video controls autoplay preload="auto" crossorigin="anonymous"></video>`;
+    <div class="pside" dir="ltr">
+      <button class="btn glass pbtn" data-p="back" title="${skip} ثانیه عقب (←)">${icon("back")}<span class="n">${skip}</span></button>
+      <button class="btn glass big" data-p="toggle" title="پخش/مکث (فاصله)"><svg class="i fill" data-pp><use href="#i-play"/></svg></button>
+      <button class="btn glass pbtn" data-p="fwd" title="${skip} ثانیه جلو (→)">${icon("fwd")}<span class="n">${skip}</span></button>
+    </div>
+    <video controls autoplay preload="auto"></video>`;
   document.body.append(el);
   const v = $("video", el);
   const urls = [];
-  info.subs.forEach((s, i) => {
+  const subs = []; // { label, track }
+  let delay = 0;
+  const orig = new WeakMap(); // cue → [start, end]
+
+  const addTrack = (s) => {
     const url = URL.createObjectURL(new Blob([s.vtt], { type: "text/vtt" }));
     urls.push(url);
     const tr = document.createElement("track");
@@ -771,9 +850,38 @@ function openPlayer(info) {
     tr.label = s.label;
     tr.srclang = s.lang;
     tr.src = url;
-    if (i === 0) tr.default = true;
     v.append(tr);
-  });
+    const entry = { label: s.label, el: tr };
+    subs.push(entry);
+    tr.addEventListener("load", () => fixCues(tr.track));
+    return subs.length - 1;
+  };
+  // Moves cues by the delay and puts them at the chosen height.
+  const fixCues = (track) => {
+    if (!track?.cues) return;
+    for (const c of track.cues) {
+      if (!orig.has(c)) orig.set(c, [c.startTime, c.endTime]);
+      const [a, b] = orig.get(c);
+      c.startTime = Math.max(0, a + delay);
+      c.endTime = Math.max(0, b + delay);
+      c.snapToLines = false;
+      c.line = S.prefs.subPos;
+      c.align = "center";
+    }
+  };
+  let current = -1;
+  const setSubs = (idx) => {
+    current = idx;
+    subs.forEach((s, i) => (s.el.track.mode = i === idx ? "showing" : "disabled"));
+    if (idx >= 0) {
+      // Cues exist only once the track is not disabled.
+      setTimeout(() => fixCues(subs[idx]?.el.track), 50);
+    }
+    const sel = $("[data-sub-sel]", el);
+    if (sel) sel.value = idx;
+  };
+  info.subs.forEach(addTrack);
+
   v.src = convertFileSrc(info.path);
   let resumed = false;
   v.addEventListener("loadedmetadata", () => {
@@ -782,7 +890,7 @@ function openPlayer(info) {
       osd(`ادامه از ${fmtTime(info.position)}`);
     }
     resumed = true;
-    setSubs(0);
+    setSubs(subs.length ? 0 : -1);
   });
   v.addEventListener("error", () => {
     const box = document.createElement("div");
@@ -794,9 +902,10 @@ function openPlayer(info) {
     el.append(box);
     bind(box);
   });
-  const setSubs = (idx) => {
-    [...v.textTracks].forEach((t, i) => (t.mode = i === idx ? "showing" : "disabled"));
-  };
+  const ppIcon = () => $("[data-pp] use", el)?.setAttribute("href", v.paused ? "#i-play" : "#i-pause");
+  v.addEventListener("play", ppIcon);
+  v.addEventListener("pause", ppIcon);
+
   let lastSave = 0;
   const save = (force) => {
     if (!v.duration || !isFinite(v.duration)) return;
@@ -830,37 +939,122 @@ function openPlayer(info) {
     el.append(o);
     setTimeout(() => o.remove(), 1100);
   };
+  const seek = (sec) => {
+    v.currentTime = Math.max(0, Math.min((v.duration || 0) - 1, v.currentTime + sec));
+    osd(`${sec > 0 ? "+" : "−"}${Math.abs(sec)} ثانیه`);
+  };
+  const setSpeed = (r) => {
+    v.playbackRate = Math.round(Math.max(0.25, Math.min(4, r)) * 100) / 100;
+    $("[data-p=speed]", el).classList.toggle("on", v.playbackRate !== 1);
+    $("[data-p=speed]", el).textContent = v.playbackRate === 1 ? "۲x" : `${v.playbackRate}x`;
+    osd(`سرعت ${v.playbackRate}x`);
+  };
+  const setDelay = (d) => {
+    delay = Math.round(d * 10) / 10;
+    subs.forEach((s) => fixCues(s.el.track));
+    const b = $("[data-delay]", el);
+    if (b) b.textContent = `${delay > 0 ? "+" : ""}${delay.toFixed(1)}s`;
+    osd(`تأخیر زیرنویس ${delay > 0 ? "+" : ""}${delay.toFixed(1)} ثانیه`);
+  };
+
+  // ---------- subtitle panel ----------
+  const subPanel = () => {
+    const old = $(".psub", el);
+    if (old) return old.remove();
+    const p = S.prefs;
+    const box = document.createElement("div");
+    box.className = "psub";
+    box.innerHTML = `
+      <label><span>زیرنویس</span><select class="input" data-sub-sel><option value="-1">بدون زیرنویس</option>${subs.map((s, i) => `<option value="${i}" ${i === current ? "selected" : ""}>${esc(s.label)}</option>`).join("")}</select></label>
+      <button class="btn glass" data-sub-file>${icon("folder")}انتخاب فایل زیرنویس…</button>
+      <label><span>اندازه</span><input type="range" min="50" max="220" step="5" value="${p.subSize}" data-sp="subSize"></label>
+      <label><span>ارتفاع</span><input type="range" min="5" max="95" value="${100 - p.subPos}" data-sp="subPos"></label>
+      <label><span>پس‌زمینه</span><input type="range" min="0" max="100" step="5" value="${p.subBg}" data-sp="subBg"></label>
+      <label><span>رنگ</span><div class="swatches">${SUB_COLORS.map((c) => `<button class="swatch ${p.subColor === c ? "on" : ""}" data-sc="${c}" style="background:${c}"></button>`).join("")}</div></label>
+      <label><span>فونت</span><select class="input" data-sf>${Object.keys(SUB_FONTS).map((f) => `<option value="${f}" ${p.subFont === f ? "selected" : ""}>${{ peyda: "پیدا", tahoma: "Tahoma", arial: "Arial" }[f]}</option>`).join("")}</select></label>
+      <label><span>هم‌زمانی</span><div class="delay" dir="ltr">
+        <button class="btn glass sm" data-dl="-0.5">−0.5</button><button class="btn glass sm" data-dl="-0.1">−0.1</button>
+        <b data-delay>${delay > 0 ? "+" : ""}${delay.toFixed(1)}s</b>
+        <button class="btn glass sm" data-dl="0.1">+0.1</button><button class="btn glass sm" data-dl="0.5">+0.5</button>
+        </div></label>
+      <button class="btn glass sm" data-dl="0" style="align-self:flex-start">صفر کردن هم‌زمانی</button>`;
+    el.append(box);
+    $("[data-sub-sel]", box).onchange = (e) => setSubs(+e.target.value);
+    $("[data-sub-file]", box).onclick = async () => {
+      const path = await tauriDialog.open({ multiple: false, filters: [{ name: "زیرنویس", extensions: ["srt", "vtt", "ass", "ssa"] }] });
+      if (!path) return;
+      try {
+        const s = await invoke("subtitle_load", { fileId: info.id, path });
+        const i = addTrack(s);
+        setSubs(i);
+        box.remove();
+        subPanel();
+        osd("زیرنویس اضافه شد");
+      } catch (e) { toast(String(e), "err"); }
+    };
+    $$("[data-sp]", box).forEach((r) => (r.oninput = () => {
+      // The height slider counts from the bottom; cues count from the top.
+      S.prefs[r.dataset.sp] = r.dataset.sp === "subPos" ? 100 - r.value : +r.value;
+      savePrefs(S.prefs);
+      applySubStyle();
+      if (r.dataset.sp === "subPos") subs.forEach((s) => fixCues(s.el.track));
+    }));
+    $$("[data-sc]", box).forEach((b) => (b.onclick = () => {
+      S.prefs.subColor = b.dataset.sc; savePrefs(S.prefs); applySubStyle();
+      $$("[data-sc]", box).forEach((x) => x.classList.toggle("on", x === b));
+    }));
+    $("[data-sf]", box).onchange = (e) => { S.prefs.subFont = e.target.value; savePrefs(S.prefs); applySubStyle(); };
+    $$("[data-dl]", box).forEach((b) => (b.onclick = () => setDelay(+b.dataset.dl === 0 ? 0 : delay + +b.dataset.dl)));
+  };
+
   let idleTimer;
-  const wake = () => { el.classList.remove("idle"); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!v.paused) el.classList.add("idle"); }, 2600); };
+  const wake = () => { el.classList.remove("idle"); clearTimeout(idleTimer); idleTimer = setTimeout(() => { if (!v.paused && !$(".psub", el)) el.classList.add("idle"); }, 2600); };
   el.addEventListener("mousemove", wake);
   wake();
   const toggleFs = async () => { const fs = await appWindow.isFullscreen(); await appWindow.setFullscreen(!fs); };
   const bind = (root) => {
     $$("[data-p]", root).forEach((b) => {
       const what = b.dataset.p;
-      if (what === "subs") { b.onchange = () => setSubs(+b.value); return; }
       b.onclick = () => {
         if (what === "close") closePlayer();
         if (what === "next") playFile(info.next);
         if (what === "prev") playFile(info.prev);
         if (what === "fs") toggleFs();
+        if (what === "back") seek(-S.prefs.skip);
+        if (what === "fwd") seek(S.prefs.skip);
+        if (what === "toggle") v.paused ? v.play() : v.pause();
+        if (what === "speed") setSpeed(v.playbackRate === 1 ? 2 : 1);
+        if (what === "subs") subPanel();
         if (what === "ext") { save(true); v.pause(); closePlayer(); playFile(info.id, true); }
       };
     });
   };
   bind($(".ptop", el));
+  bind($(".pside", el));
   const onKey = (e) => {
-    if (e.target.tagName === "SELECT") return;
+    if (e.target.tagName === "SELECT" || e.target.tagName === "INPUT" && e.target.type !== "range") return;
+    if ($(".modal-wrap")) return;
     const k = e.key.toLowerCase();
-    if (k === "escape") { e.preventDefault(); appWindow.isFullscreen().then((fs) => (fs ? appWindow.setFullscreen(false) : closePlayer())); }
-    else if (k === " " || k === "k") { e.preventDefault(); v.paused ? v.play() : v.pause(); osd(v.paused ? "مکث" : "پخش"); }
-    else if (k === "arrowright") { e.preventDefault(); v.currentTime += 10; osd("۱۰+ ثانیه"); }
-    else if (k === "arrowleft") { e.preventDefault(); v.currentTime -= 10; osd("۱۰− ثانیه"); }
+    const code = e.code;
+    if (k === "escape") {
+      e.preventDefault();
+      if ($(".psub", el)) return $(".psub", el).remove();
+      appWindow.isFullscreen().then((fs) => (fs ? appWindow.setFullscreen(false) : closePlayer()));
+    }
+    else if (k === " " || code === "KeyK") { e.preventDefault(); v.paused ? v.play() : v.pause(); osd(v.paused ? "مکث" : "پخش"); }
+    else if (k === "arrowright") { e.preventDefault(); seek(S.prefs.skip); }
+    else if (k === "arrowleft") { e.preventDefault(); seek(-S.prefs.skip); }
     else if (k === "arrowup") { e.preventDefault(); v.volume = Math.min(1, v.volume + 0.1); osd(`صدا ${Math.round(v.volume * 100)}٪`); }
     else if (k === "arrowdown") { e.preventDefault(); v.volume = Math.max(0, v.volume - 0.1); osd(`صدا ${Math.round(v.volume * 100)}٪`); }
-    else if (k === "f" || k === "ب") { e.preventDefault(); toggleFs(); }
-    else if ((k === "n" || k === "د") && info.next) playFile(info.next);
-    else if (k === "m" || k === "پ") { v.muted = !v.muted; osd(v.muted ? "بی‌صدا" : "صدا"); }
+    else if (code === "KeyF") { e.preventDefault(); toggleFs(); }
+    else if (code === "KeyN" && info.next) playFile(info.next);
+    else if (code === "KeyM") { v.muted = !v.muted; osd(v.muted ? "بی‌صدا" : "صدا"); }
+    else if (code === "KeyX") setSpeed(v.playbackRate === 1 ? 2 : 1);
+    else if (code === "BracketRight") setSpeed(v.playbackRate + 0.25);
+    else if (code === "BracketLeft") setSpeed(v.playbackRate - 0.25);
+    else if (code === "KeyC") subPanel();
+    else if (code === "KeyG") setDelay(delay - 0.1);
+    else if (code === "KeyH") setDelay(delay + 0.1);
     wake();
   };
   document.addEventListener("keydown", onKey, true);
@@ -882,6 +1076,82 @@ function closePlayer(silent = false) {
   player = null;
   appWindow.isFullscreen().then((fs) => fs && appWindow.setFullscreen(false));
   if (!silent) setTimeout(refreshQuiet, 300);
+}
+
+// ===================== hidden section =====================
+function hiddenBar() {
+  return `<div class="toolbar" style="margin-bottom:8px"><span class="tag accent">${icon("unlock")}باز است</span><span class="muted" style="font-size:.86em">این عنوان‌ها در خانه، جستجو و فهرست‌ها نشان داده نمی‌شوند.</span><div class="grow"></div><button class="btn" data-act="lock">${icon("lock")}قفل کردن</button></div>`;
+}
+
+/** Asks for the password (or to set one) and opens the hidden section. Resolves true when open. */
+function ensureUnlocked() {
+  if (S.lock.unlocked) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const first = !S.lock.has_password;
+    const m = modal(`<header><h3>${first ? "گذاشتن رمز برای بخش مخفی" : "رمز بخش مخفی"}</h3><button class="btn icon ghost" data-close>${icon("x")}</button></header>
+      <form class="body" id="lk">
+        ${first ? `<div class="muted" style="font-size:.88em;line-height:1.8">این رمز برای دیدن عنوان‌های مخفی لازم است. آن را فراموش نکنید.</div>` : ""}
+        <input class="input" type="password" id="lk1" placeholder="رمز" autocomplete="off">
+        ${first ? `<input class="input" type="password" id="lk2" placeholder="تکرار رمز" autocomplete="off">` : ""}
+        <div id="lk-err" style="color:var(--danger);font-size:.88em"></div>
+      </form>
+      <footer><button class="btn primary" id="lk-ok">${first ? "ذخیرهٔ رمز" : "باز کردن"}</button><button class="btn" data-close>انصراف</button></footer>`);
+    let done = false;
+    const finish = (v) => { if (!done) { done = true; resolve(v); } };
+    $$("[data-close]", m.el).forEach((b) => b.addEventListener("click", () => finish(false)));
+    const submit = async (e) => {
+      e?.preventDefault();
+      const p1 = $("#lk1", m.el).value;
+      try {
+        if (first) {
+          if (p1 !== $("#lk2", m.el).value) throw "دو رمز یکی نیستند";
+          await invoke("lock_set_password", { old: null, new: p1 });
+        } else {
+          await invoke("lock_unlock", { password: p1 });
+        }
+        S.lock = { has_password: true, unlocked: true };
+        S.hiddenTitles = await invoke("titles_list", { hidden: true });
+        m.close();
+        finish(true);
+      } catch (err) {
+        $("#lk-err", m.el).textContent = String(err);
+        $("#lk1", m.el).select();
+      }
+    };
+    $("#lk", m.el).onsubmit = submit;
+    $("#lk-ok", m.el).onclick = submit;
+    $("#lk1", m.el).addEventListener("keydown", (e) => { if (e.key === "Enter") submit(e); });
+  });
+}
+
+function renderHidden() {
+  if (S.lock.unlocked) return renderGrid();
+  setBackdrop(null);
+  content.innerHTML = `<div class="lockbox">
+    <div class="big">${icon("lock")}</div>
+    <h2>بخش مخفی</h2>
+    <p>${S.lock.has_password ? "برای دیدن عنوان‌های این بخش رمز را وارد کنید." : "فیلم‌ها و سریال‌هایی را که نمی‌خواهید همه ببینند اینجا بگذارید. اول یک رمز انتخاب کنید."}</p>
+    <button class="btn primary lg" id="open-hidden">${icon("unlock")}${S.lock.has_password ? "وارد کردن رمز" : "گذاشتن رمز"}</button>
+  </div>`;
+  $("#open-hidden").onclick = async () => { if (await ensureUnlocked()) { renderSidebar(); renderGrid(); } };
+}
+
+function changePassword() {
+  const m = modal(`<header><h3>تغییر رمز بخش مخفی</h3></header>
+    <div class="body">
+      <input class="input" type="password" id="cp0" placeholder="رمز فعلی">
+      <input class="input" type="password" id="cp1" placeholder="رمز جدید">
+      <input class="input" type="password" id="cp2" placeholder="تکرار رمز جدید">
+    </div>
+    <footer><button class="btn primary" id="cp-ok">تغییر رمز</button><button class="btn" data-close>انصراف</button></footer>`);
+  $("#cp-ok", m.el).onclick = async () => {
+    if ($("#cp1", m.el).value !== $("#cp2", m.el).value) return toast("دو رمز جدید یکی نیستند", "err");
+    try {
+      await call("lock_set_password", { old: $("#cp0", m.el).value, new: $("#cp1", m.el).value });
+      m.close();
+      toast("رمز تغییر کرد", "ok");
+    } catch { /* shown */ }
+  };
 }
 
 // ===================== events =====================
@@ -908,13 +1178,15 @@ document.addEventListener("click", async (e) => {
     case "fav": await call("title_set_favorite", { id: detailFull.id, favorite: !detailFull.favorite }); await loadData(); return renderDetail();
     case "more": return editMenu();
     case "match": return matchDialog(detailFull);
-    case "meta-missing": return startMeta(false);
-    case "meta-all": return startMeta(true);
+    case "meta-missing": return startMeta("pending");
+    case "meta-all": return startMeta("all");
+    case "meta-tmdb": return startMeta("tmdb");
+    case "lock": await invoke("lock_lock"); await loadData(); return render();
     case "meta-retry": {
       // Put «not found» titles back in the queue, then fetch.
       const ids = S.titles.filter((x) => x.meta === "notfound").map((x) => x);
       for (const x of ids) await invoke("title_rename", { id: x.id, name: x.name, year: x.year ?? null }).catch(() => {});
-      return startMeta(false);
+      return startMeta("pending");
     }
   }
 });

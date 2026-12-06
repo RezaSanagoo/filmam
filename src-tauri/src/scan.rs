@@ -192,10 +192,14 @@ pub fn apply(conn: &mut Connection, folder_id: i64, hint: Hint, found: &[Found])
     Ok((report, posters))
 }
 
-/// Removes titles that have no files left and returns their poster file names.
+/// Removes titles that have no files left and returns their poster and backdrop file names.
 pub fn drop_empty_titles(conn: &Connection) -> AppResult<Vec<String>> {
     let posters: Vec<String> = conn
-        .prepare("SELECT poster FROM titles WHERE poster IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files WHERE title_id = titles.id)")?
+        .prepare(
+            "SELECT poster FROM titles WHERE poster IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files WHERE title_id = titles.id)
+             UNION ALL
+             SELECT backdrop FROM titles WHERE backdrop IS NOT NULL AND NOT EXISTS (SELECT 1 FROM files WHERE title_id = titles.id)",
+        )?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     conn.execute("DELETE FROM titles WHERE NOT EXISTS (SELECT 1 FROM files WHERE title_id = titles.id)", [])?;

@@ -5,6 +5,7 @@ mod library;
 mod parse;
 mod scan;
 mod subs;
+mod tmdb;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
@@ -25,6 +26,7 @@ pub fn run() {
                 posters: dir.join("posters"),
                 fetching: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
+                unlocked: AtomicBool::new(false),
             });
             library::allow_all_folders(app.handle());
             Ok(())
@@ -59,6 +61,13 @@ pub fn run() {
             library::proxy_test,
             library::open_imdb,
             library::stats,
+            library::subtitle_load,
+            library::tmdb_test,
+            library::lock_status,
+            library::lock_set_password,
+            library::lock_unlock,
+            library::lock_lock,
+            library::title_set_hidden,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Filmam");

@@ -73,6 +73,24 @@ pub fn open(path: &std::path::Path) -> AppResult<Connection> {
 pub fn init(conn: &Connection) -> AppResult<()> {
     conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
+    // Columns added after v0.1.
+    add_column(conn, "titles", "hidden", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "titles", "backdrop", "TEXT")?;
+    add_column(conn, "titles", "plot_fa", "TEXT")?;
+    add_column(conn, "titles", "tmdb_done", "INTEGER NOT NULL DEFAULT 0")?;
+    add_column(conn, "files", "sub_path", "TEXT")?;
+    Ok(())
+}
+
+fn add_column(conn: &Connection, table: &str, col: &str, def: &str) -> AppResult<()> {
+    let has: bool = conn.query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM pragma_table_info('{table}') WHERE name = ?1)"),
+        [col],
+        |r| r.get(0),
+    )?;
+    if !has {
+        conn.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {col} {def}"))?;
+    }
     Ok(())
 }
 

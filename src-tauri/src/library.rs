@@ -11,16 +11,20 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_opener::OpenerExt;
 
 use crate::db;
+use crate::parse;
 use crate::error::{AppError, AppResult};
 use crate::imdb;
 use crate::scan;
 use crate::subs;
+use crate::tmdb;
 
 pub struct AppState {
     pub db: Mutex<Connection>,
     pub posters: PathBuf,
     pub fetching: AtomicBool,
     pub cancel: AtomicBool,
+    /// Whether the hidden section has been opened with the password in this session.
+    pub unlocked: AtomicBool,
 }
 
 impl AppState {
@@ -209,10 +213,23 @@ pub async fn scan_all(app: AppHandle) -> AppResult<scan::ScanReport> {
 // ---------- titles ----------
 
 const TITLE_COLS: &str = "t.id, t.kind, t.name, t.year, t.imdb_id, t.imdb_name, t.rating, t.votes, t.genres,
-    t.runtime, t.end_year, t.certificate, t.poster, t.meta, t.favorite, t.added_at, t.plot";
+    t.runtime, t.end_year, t.certificate, t.poster, t.backdrop, t.meta, t.favorite, t.hidden, t.added_at, t.plot, t.plot_fa";
 
+fn ensure_unlocked(st: &AppState) -> AppResult<()> {
+    if st.unlocked.load(Ordering::SeqCst) {
+        Ok(())
+    } else {
+        Err(AppError::invalid("بخش مخفی قفل است"))
+    }
+}
+
+/// Titles of the library, or of the hidden section when `hidden` (needs the password first).
 #[tauri::command]
-pub fn titles_list(st: State<AppState>) -> AppResult<Vec<Value>> {
+pub fn titles_list(st: State<AppState>, hidden: Option<bool>) -> AppResult<Vec<Value>> {
+    let hidden = hidden.unwrap_or(false);
+    if hidden {
+        ensure_unlocked(&st)?;
+    }
     let conn = st.conn();
     rows(
         &conn,
@@ -227,21 +244,36 @@ pub fn titles_list(st: State<AppState>) -> AppResult<Vec<Value>> {
                 MAX(CASE f.quality WHEN '4K' THEN 4 WHEN '1080p' THEN 3 WHEN '720p' THEN 2 WHEN '480p' THEN 1 ELSE 0 END) AS q,
                 SUM(f.size) AS size
              FROM titles t JOIN files f ON f.title_id = t.id
+             WHERE t.hidden = ?1
              GROUP BY t.id"
         ),
-        [],
+        [hidden],
     )
 }
 
 #[tauri::command]
 pub fn title_get(st: State<AppState>, id: i64) -> AppResult<Value> {
     let conn = st.conn();
-    let mut t = rows(&conn, &format!("SELECT {TITLE_COLS}, t.directors, t.cast_names FROM titles t WHERE t.id = ?1"), [id])?
+    let t = rows(&conn, &format!("SELECT {TITLE_COLS}, t.directors, t.cast_names FROM titles t WHERE t.id = ?1"), [id])?
         .pop()
         .ok_or(AppError::NotFound)?;
+    if t["hidden"].as_i64() == Some(1) {
+        drop(conn);
+        ensure_unlocked(&st)?;
+        return title_get_unlocked(&st, t);
+    }
+    title_files(&conn, t)
+}
+
+fn title_get_unlocked(st: &AppState, t: Value) -> AppResult<Value> {
+    title_files(&st.conn(), t)
+}
+
+fn title_files(conn: &Connection, mut t: Value) -> AppResult<Value> {
+    let id = t["id"].as_i64().unwrap_or(0);
     let mut files = rows(
-        &conn,
-        "SELECT id, path, size, season, episode, episode_end, quality, dubbed, subbed, has_sub,
+        conn,
+        "SELECT id, path, size, season, episode, episode_end, quality, dubbed, subbed, has_sub, sub_path,
                 position, duration, watched, last_played
          FROM files WHERE title_id = ?1
          ORDER BY COALESCE(season, 0), COALESCE(episode, 0), path",
@@ -265,7 +297,7 @@ pub fn continue_list(st: State<AppState>) -> AppResult<Vec<Value>> {
         "SELECT f.id AS file_id, f.season, f.episode, f.position, f.duration, f.last_played,
                 t.id, t.kind, t.name, t.imdb_name, t.poster, t.year
          FROM files f JOIN titles t ON t.id = f.title_id
-         WHERE f.watched = 0 AND f.position > 30 AND f.duration > 0
+         WHERE f.watched = 0 AND f.position > 30 AND f.duration > 0 AND t.hidden = 0
          ORDER BY f.last_played DESC LIMIT 20",
         [],
     )
@@ -355,15 +387,19 @@ pub struct PlayInfo {
 #[tauri::command]
 pub fn file_play_info(st: State<AppState>, id: i64) -> AppResult<PlayInfo> {
     let conn = st.conn();
-    let (path, title_id, season, episode, position, watched, name): (String, i64, Option<i64>, Option<i64>, f64, bool, String) = conn
+    type Row = (String, i64, Option<i64>, Option<i64>, f64, bool, String, Option<String>, bool);
+    let (path, title_id, season, episode, position, watched, name, sub_path, hidden): Row = conn
         .query_row(
-            "SELECT f.path, f.title_id, f.season, f.episode, f.position, f.watched, COALESCE(t.imdb_name, t.name)
+            "SELECT f.path, f.title_id, f.season, f.episode, f.position, f.watched, COALESCE(t.imdb_name, t.name), f.sub_path, t.hidden
              FROM files f JOIN titles t ON t.id = f.title_id WHERE f.id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
         )
         .optional()?
         .ok_or(AppError::NotFound)?;
+    if hidden && !st.unlocked.load(Ordering::SeqCst) {
+        return Err(AppError::invalid("بخش مخفی قفل است"));
+    }
     if !Path::new(&path).exists() {
         return Err(AppError::invalid("فایل پیدا نشد (شاید دیسک وصل نیست)"));
     }
@@ -382,7 +418,17 @@ pub fn file_play_info(st: State<AppState>, id: i64) -> AppResult<PlayInfo> {
         position: if watched { 0.0 } else { position },
         prev: if is_series && at > 0 { order.get(at - 1).copied() } else { None },
         next: if is_series { order.get(at + 1).copied() } else { None },
-        subs: subs::find(Path::new(&path)),
+        subs: {
+            let mut list = subs::find(Path::new(&path));
+            if let Some(chosen) = sub_path.as_deref() {
+                list.retain(|s| s.path != chosen);
+                if let Some(mut s) = subs::load(Path::new(chosen)) {
+                    s.label = Path::new(chosen).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(s.label);
+                    list.insert(0, s);
+                }
+            }
+            list
+        },
         path,
     })
 }
@@ -396,6 +442,15 @@ pub fn file_progress(st: State<AppState>, id: i64, position: f64, duration: f64)
         params![if done { 0.0 } else { position }, duration, done, id],
     )?;
     Ok(())
+}
+
+/// Loads a subtitle file the person picked and remembers it for this video.
+#[tauri::command]
+pub fn subtitle_load(st: State<AppState>, file_id: i64, path: String) -> AppResult<subs::Subtitle> {
+    let mut sub = subs::load(Path::new(&path)).ok_or_else(|| AppError::invalid("این فایل زیرنویس خوانده نشد (SRT، VTT، ASS)"))?;
+    sub.label = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(sub.label);
+    st.conn().execute("UPDATE files SET sub_path = ?1 WHERE id = ?2", params![path, file_id])?;
+    Ok(sub)
 }
 
 #[tauri::command]
@@ -415,22 +470,55 @@ fn client_for(st: &AppState) -> AppResult<reqwest::Client> {
 pub async fn meta_search(app: AppHandle, query: String) -> AppResult<Vec<imdb::Candidate>> {
     let st = app.state::<AppState>();
     let c = client_for(&st)?;
-    imdb::search(&c, &query).await
+    let mut out = Vec::new();
+    let mut first_err = None;
+    if let Some(key) = tmdb_key(&st) {
+        if imdb::imdb_id_in(&query).is_none() {
+            match tmdb::search(&c, &key, &query).await {
+                Ok(v) => out.extend(v),
+                Err(e) => first_err = Some(e),
+            }
+        }
+    }
+    match imdb::search(&c, &query).await {
+        Ok(v) => out.extend(v),
+        Err(e) if out.is_empty() => return Err(first_err.unwrap_or(e)),
+        Err(_) => {}
+    }
+    Ok(out)
+}
+
+#[derive(Clone, Copy)]
+enum Pic {
+    Poster,
+    Backdrop,
 }
 
 async fn save_poster(st: &AppState, c: &reqwest::Client, title_id: i64, url: &str) -> AppResult<String> {
+    save_pic(st, c, title_id, url, Pic::Poster).await
+}
+
+async fn save_pic(st: &AppState, c: &reqwest::Client, title_id: i64, url: &str, pic: Pic) -> AppResult<String> {
     let bytes = imdb::download(c, url).await?;
-    save_poster_bytes(st, title_id, &bytes)
+    save_pic_bytes(st, title_id, &bytes, pic)
 }
 
 fn save_poster_bytes(st: &AppState, title_id: i64, bytes: &[u8]) -> AppResult<String> {
+    save_pic_bytes(st, title_id, bytes, Pic::Poster)
+}
+
+fn save_pic_bytes(st: &AppState, title_id: i64, bytes: &[u8], pic: Pic) -> AppResult<String> {
     let ext = imdb::image_ext(bytes).ok_or_else(|| AppError::invalid("این فایل تصویر نیست"))?;
     std::fs::create_dir_all(&st.posters).map_err(|e| AppError::invalid(e.to_string()))?;
     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
-    let name = format!("{title_id}-{stamp}.{ext}");
+    let (col, tag) = match pic {
+        Pic::Poster => ("poster", ""),
+        Pic::Backdrop => ("backdrop", "b"),
+    };
+    let name = format!("{title_id}{tag}-{stamp}.{ext}");
     std::fs::write(st.posters.join(&name), bytes).map_err(|e| AppError::invalid(e.to_string()))?;
-    let old: Option<String> = st.conn().query_row("SELECT poster FROM titles WHERE id = ?1", [title_id], |r| r.get(0))?;
-    st.conn().execute("UPDATE titles SET poster = ?1 WHERE id = ?2", params![name, title_id])?;
+    let old: Option<String> = st.conn().query_row(&format!("SELECT {col} FROM titles WHERE id = ?1"), [title_id], |r| r.get(0))?;
+    st.conn().execute(&format!("UPDATE titles SET {col} = ?1 WHERE id = ?2"), params![name, title_id])?;
     if let Some(old) = old {
         let _ = std::fs::remove_file(st.posters.join(old));
     }
@@ -462,10 +550,57 @@ async fn apply_imdb(st: &AppState, c: &reqwest::Client, title_id: i64, imdb_id: 
             title_id
         ],
     )?;
-    let image = d.image.as_deref().map(|u| imdb::sized(u, 600)).or(fallback_image.map(String::from));
-    if let Some(url) = image {
-        let _ = save_poster(st, c, title_id, &url).await;
+    // TMDB first (when a key is set): better posters, a wide backdrop and a Persian summary.
+    let art = match tmdb_key(st) {
+        Some(key) => tmdb::by_imdb(c, &key, &d.id).await.ok().flatten(),
+        None => None,
+    };
+    let mut got_poster = false;
+    if let Some(a) = &art {
+        got_poster = save_art(st, c, title_id, a).await;
     }
+    if !got_poster {
+        let image = d.image.as_deref().map(|u| imdb::sized(u, 600)).or(fallback_image.map(String::from));
+        if let Some(url) = image {
+            let _ = save_poster(st, c, title_id, &url).await;
+        }
+    }
+    Ok(())
+}
+
+fn tmdb_key(st: &AppState) -> Option<String> {
+    db::get_setting(&st.conn(), "tmdb_key").ok().flatten().filter(|k| !k.trim().is_empty())
+}
+
+/// Saves TMDB's poster, backdrop and Persian summary. Returns true when a poster was saved.
+async fn save_art(st: &AppState, c: &reqwest::Client, title_id: i64, a: &tmdb::Art) -> bool {
+    let _ = st.conn().execute(
+        "UPDATE titles SET plot_fa = COALESCE(?1, plot_fa), plot = COALESCE(plot, ?2), tmdb_done = 1 WHERE id = ?3",
+        params![a.overview_fa, a.overview_en, title_id],
+    );
+    if let Some(b) = &a.backdrop {
+        let _ = save_pic(st, c, title_id, &tmdb::backdrop_url(b), Pic::Backdrop).await;
+    }
+    match &a.poster {
+        Some(p) => save_poster(st, c, title_id, &tmdb::poster_url(p)).await.is_ok(),
+        None => false,
+    }
+}
+
+/// Stores a TMDB match: through its IMDb id when TMDB knows it, otherwise TMDB data alone.
+async fn apply_tmdb(st: &AppState, c: &reqwest::Client, title_id: i64, media: &str, id: i64, meta: &str) -> AppResult<()> {
+    let key = tmdb_key(st).ok_or_else(|| AppError::invalid("کلید TMDB وارد نشده است"))?;
+    let (art, imdb_id) = tmdb::details(c, &key, media, id).await?;
+    if let Some(iid) = imdb_id {
+        if apply_imdb(st, c, title_id, &iid, None, meta).await.is_ok() {
+            return Ok(());
+        }
+    }
+    st.conn().execute(
+        "UPDATE titles SET imdb_name = ?1, meta = ?2, year = COALESCE(year, ?3) WHERE id = ?4",
+        params![Some(art.name.clone()).filter(|n| !n.is_empty()), meta, art.year, title_id],
+    )?;
+    save_art(st, c, title_id, &art).await;
     Ok(())
 }
 
@@ -473,21 +608,25 @@ async fn apply_imdb(st: &AppState, c: &reqwest::Client, title_id: i64, imdb_id: 
 pub async fn meta_apply(app: AppHandle, title_id: i64, imdb_id: String) -> AppResult<()> {
     let st = app.state::<AppState>();
     let c = client_for(&st)?;
-    apply_imdb(&st, &c, title_id, &imdb_id, None, "manual").await
+    match tmdb::parse_id(&imdb_id) {
+        Some((media, id)) => apply_tmdb(&st, &c, title_id, &media, id, "manual").await,
+        None => apply_imdb(&st, &c, title_id, &imdb_id, None, "manual").await,
+    }
 }
 
 #[tauri::command]
 pub fn meta_clear(st: State<AppState>, title_id: i64) -> AppResult<()> {
     let conn = st.conn();
-    let poster: Option<String> = conn.query_row("SELECT poster FROM titles WHERE id = ?1", [title_id], |r| r.get(0))?;
+    let (poster, backdrop): (Option<String>, Option<String>) =
+        conn.query_row("SELECT poster, backdrop FROM titles WHERE id = ?1", [title_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     conn.execute(
         "UPDATE titles SET imdb_id = NULL, imdb_name = NULL, rating = NULL, votes = NULL, genres = NULL, plot = NULL,
                 runtime = NULL, end_year = NULL, certificate = NULL, directors = NULL, cast_names = NULL,
-                poster = NULL, meta = 'notfound' WHERE id = ?1",
+                poster = NULL, backdrop = NULL, plot_fa = NULL, tmdb_done = 0, meta = 'notfound' WHERE id = ?1",
         [title_id],
     )?;
     drop(conn);
-    if let Some(p) = poster {
+    for p in [poster, backdrop].into_iter().flatten() {
         let _ = std::fs::remove_file(st.posters.join(p));
     }
     Ok(())
@@ -521,6 +660,19 @@ async fn auto_match(st: &AppState, c: &reqwest::Client, id: i64, kind: &str, nam
         cands = imdb::search(c, &format!("{name} {y}")).await?;
     }
     let Some(best) = imdb::best(&cands, kind, name, year).cloned() else {
+        // IMDb only knows Latin names; TMDB also finds Persian ones.
+        if let Some(key) = tmdb_key(st) {
+            if let Ok(tc) = tmdb::search(c, &key, name).await {
+                let pick = imdb::best(&tc, kind, name, year).cloned().or_else(|| {
+                    tc.iter().find(|x| x.cast.as_deref().is_some_and(|o| parse::key_of(o) == parse::key_of(name)) && x.kind == kind).cloned()
+                });
+                if let Some((media, tid)) = pick.and_then(|p| tmdb::parse_id(&p.id)) {
+                    if apply_tmdb(st, c, id, &media, tid, "ok").await.is_ok() {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
         st.conn().execute("UPDATE titles SET meta = 'notfound' WHERE id = ?1", [id])?;
         return Ok(false);
     };
@@ -544,7 +696,12 @@ async fn auto_match(st: &AppState, c: &reqwest::Client, id: i64, kind: &str, nam
 /// Fetches IMDb data for titles that have none yet (or for every title when `all`), in the
 /// background. Progress arrives as "meta-progress" events and the end as "meta-done".
 #[tauri::command]
-pub fn meta_fetch(app: AppHandle, all: bool) -> AppResult<bool> {
+pub fn meta_fetch(app: AppHandle, mode: String) -> AppResult<bool> {
+    let all = mode == "all";
+    let art_only = mode == "tmdb";
+    if art_only && tmdb_key(&app.state::<AppState>()).is_none() {
+        return Err(AppError::invalid("ابتدا کلید TMDB را در تنظیمات وارد کنید"));
+    }
     let st = app.state::<AppState>();
     if st.fetching.swap(true, Ordering::SeqCst) {
         return Ok(false);
@@ -553,7 +710,9 @@ pub fn meta_fetch(app: AppHandle, all: bool) -> AppResult<bool> {
     type Todo = (i64, String, String, Option<i64>, Option<String>);
     let todo: Vec<Todo> = {
         let conn = st.conn();
-        let sql = if all {
+        let sql = if art_only {
+            "SELECT id, kind, name, year, imdb_id FROM titles WHERE imdb_id IS NOT NULL AND tmdb_done = 0 ORDER BY added_at DESC"
+        } else if all {
             "SELECT id, kind, name, year, imdb_id FROM titles WHERE meta != 'manual' ORDER BY added_at DESC"
         } else {
             "SELECT id, kind, name, year, imdb_id FROM titles WHERE meta = 'pending' ORDER BY added_at DESC"
@@ -582,6 +741,7 @@ pub fn meta_fetch(app: AppHandle, all: bool) -> AppResult<bool> {
                     let _ = app.emit("meta-progress", MetaProgress { done, total, found, name: name.clone() });
                     // Refreshing a known title skips the search.
                     let r = match imdb_id {
+                        Some(iid) if art_only => tmdb_art_only(&st, &c, id, &iid).await,
                         Some(iid) if all => apply_imdb(&st, &c, id, &iid, None, "ok").await.map(|_| true),
                         _ => auto_match(&st, &c, id, &kind, &name, year).await,
                     };
@@ -603,6 +763,18 @@ pub fn meta_fetch(app: AppHandle, all: bool) -> AppResult<bool> {
     Ok(true)
 }
 
+/// Fetches only TMDB's pictures and Persian summary for a title that already has IMDb data.
+async fn tmdb_art_only(st: &AppState, c: &reqwest::Client, id: i64, imdb_id: &str) -> AppResult<bool> {
+    let key = tmdb_key(st).ok_or(AppError::NotFound)?;
+    match tmdb::by_imdb(c, &key, imdb_id).await? {
+        Some(a) => Ok(save_art(st, c, id, &a).await),
+        None => {
+            st.conn().execute("UPDATE titles SET tmdb_done = 1 WHERE id = ?1", [id])?;
+            Ok(false)
+        }
+    }
+}
+
 #[tauri::command]
 pub fn meta_cancel(st: State<AppState>) {
     st.cancel.store(true, Ordering::SeqCst);
@@ -610,7 +782,7 @@ pub fn meta_cancel(st: State<AppState>) {
 
 // ---------- settings ----------
 
-const SETTING_KEYS: &[&str] = &["proxy", "auto_meta"];
+const SETTING_KEYS: &[&str] = &["proxy", "auto_meta", "tmdb_key"];
 
 #[tauri::command]
 pub fn settings_get(st: State<AppState>) -> AppResult<Value> {
@@ -641,6 +813,89 @@ pub async fn proxy_test(app: AppHandle, proxy: String) -> AppResult<usize> {
 }
 
 #[tauri::command]
+pub async fn tmdb_test(app: AppHandle, key: String) -> AppResult<bool> {
+    let st = app.state::<AppState>();
+    let c = client_for(&st)?;
+    Ok(tmdb::by_imdb(&c, &key, "tt1375666").await?.is_some())
+}
+
+// ---------- hidden section ----------
+
+const LOCK_KEY: &str = "lock_hash";
+
+fn hash_password(password: &str) -> AppResult<String> {
+    use argon2::password_hash::{rand_core::OsRng, PasswordHasher, SaltString};
+    if password.chars().count() < 4 {
+        return Err(AppError::invalid("رمز باید دست‌کم ۴ نویسه باشد"));
+    }
+    let salt = SaltString::generate(&mut OsRng);
+    argon2::Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| AppError::invalid(format!("خطا در رمزنگاری: {e}")))
+}
+
+fn check_password(st: &AppState, password: &str) -> AppResult<bool> {
+    use argon2::password_hash::{PasswordHash, PasswordVerifier};
+    let Some(hash) = db::get_setting(&st.conn(), LOCK_KEY)? else { return Ok(false) };
+    let parsed = PasswordHash::new(&hash).map_err(|_| AppError::invalid("رمز ذخیره‌شده خراب است"))?;
+    Ok(argon2::Argon2::default().verify_password(password.as_bytes(), &parsed).is_ok())
+}
+
+#[derive(Serialize)]
+pub struct LockStatus {
+    has_password: bool,
+    unlocked: bool,
+}
+
+#[tauri::command]
+pub fn lock_status(st: State<AppState>) -> AppResult<LockStatus> {
+    Ok(LockStatus {
+        has_password: db::get_setting(&st.conn(), LOCK_KEY)?.is_some(),
+        unlocked: st.unlocked.load(Ordering::SeqCst),
+    })
+}
+
+/// Sets the password the first time, or changes it (the old one is needed then).
+#[tauri::command]
+pub fn lock_set_password(st: State<AppState>, old: Option<String>, new: String) -> AppResult<()> {
+    let has = db::get_setting(&st.conn(), LOCK_KEY)?.is_some();
+    if has && !check_password(&st, old.as_deref().unwrap_or(""))? {
+        return Err(AppError::invalid("رمز فعلی درست نیست"));
+    }
+    let hash = hash_password(&new)?;
+    db::set_setting(&st.conn(), LOCK_KEY, &hash)?;
+    st.unlocked.store(true, Ordering::SeqCst);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn lock_unlock(st: State<AppState>, password: String) -> AppResult<()> {
+    if check_password(&st, &password)? {
+        st.unlocked.store(true, Ordering::SeqCst);
+        Ok(())
+    } else {
+        Err(AppError::invalid("رمز درست نیست"))
+    }
+}
+
+#[tauri::command]
+pub fn lock_lock(st: State<AppState>) {
+    st.unlocked.store(false, Ordering::SeqCst);
+}
+
+/// Hiding needs a password to exist; showing again needs the section unlocked.
+#[tauri::command]
+pub fn title_set_hidden(st: State<AppState>, id: i64, hidden: bool) -> AppResult<()> {
+    if db::get_setting(&st.conn(), LOCK_KEY)?.is_none() {
+        return Err(AppError::invalid("ابتدا برای بخش مخفی رمز بگذارید"));
+    }
+    ensure_unlocked(&st)?;
+    st.conn().execute("UPDATE titles SET hidden = ?1 WHERE id = ?2", params![hidden, id])?;
+    Ok(())
+}
+
+#[tauri::command]
 pub fn open_imdb(app: AppHandle, imdb_id: String) -> AppResult<()> {
     let id = imdb::imdb_id_in(&imdb_id).ok_or(AppError::NotFound)?;
     app.opener()
@@ -653,12 +908,14 @@ pub fn stats(st: State<AppState>) -> AppResult<Value> {
     let conn = st.conn();
     Ok(rows(
         &conn,
-        "SELECT (SELECT COUNT(*) FROM titles WHERE kind = 'movie') AS movies,
-                (SELECT COUNT(*) FROM titles WHERE kind = 'series') AS series,
-                (SELECT COUNT(*) FROM files) AS files,
-                (SELECT COALESCE(SUM(size), 0) FROM files) AS size,
+        "SELECT (SELECT COUNT(*) FROM titles WHERE kind = 'movie' AND hidden = 0) AS movies,
+                (SELECT COUNT(*) FROM titles WHERE kind = 'series' AND hidden = 0) AS series,
+                (SELECT COUNT(*) FROM files f JOIN titles t ON t.id = f.title_id WHERE t.hidden = 0) AS files,
+                (SELECT COALESCE(SUM(f.size), 0) FROM files f JOIN titles t ON t.id = f.title_id WHERE t.hidden = 0) AS size,
                 (SELECT COUNT(*) FROM titles WHERE meta = 'pending') AS pending,
-                (SELECT COUNT(*) FROM titles WHERE meta = 'notfound') AS notfound",
+                (SELECT COUNT(*) FROM titles WHERE meta = 'notfound' AND hidden = 0) AS notfound,
+                (SELECT COUNT(*) FROM titles WHERE hidden = 1) AS hidden,
+                (SELECT COUNT(*) FROM titles WHERE imdb_id IS NOT NULL AND tmdb_done = 0) AS no_tmdb",
         [],
     )?
     .pop()
