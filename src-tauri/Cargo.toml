@@ -1,6 +1,6 @@
 [package]
 name = "filmam"
-version = "0.2.0"
+version = "0.3.0"
 description = "Filmam: کتابخانهٔ فیلم و سریال"
 edition = "2021"
 

@@ -2,6 +2,7 @@
 // Loaded in <head> so the saved look applies before the first paint.
 
 const DEFAULT_PREFS = {
+  lang: "fa",         // fa | en
   theme: "dark",      // dark | light | auto
   accent: "crimson",  // crimson | amber | teal | blue | violet | rose | lime
   hue: null,          // custom accent hue (0-360) or null for the preset
@@ -20,7 +21,6 @@ const DEFAULT_PREFS = {
   subBg: 45,          // subtitle background opacity, percent
   subPos: 90,         // subtitle line, percent from the top
   subFont: "peyda",   // peyda | tahoma | arial
-  autoLock: true,     // lock the hidden section when leaving it
 };
 
 const PREFS_KEY = "filmam.prefs";

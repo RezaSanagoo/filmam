@@ -26,7 +26,7 @@ pub fn run() {
                 posters: dir.join("posters"),
                 fetching: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
-                unlocked: AtomicBool::new(false),
+                unlocked: Mutex::new(None),
             });
             library::allow_all_folders(app.handle());
             Ok(())

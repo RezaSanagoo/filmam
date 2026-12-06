@@ -6,6 +6,7 @@
   <title>Filmam</title>
   <link rel="stylesheet" href="style.css">
   <script src="prefs.js"></script>
+  <script src="i18n.js"></script>
 </head>
 <body>
   <!-- icon set (lucide-style strokes) -->
@@ -52,7 +53,6 @@
       <button class="nav-btn" data-page="series"><svg class="i"><use href="#i-tv"/></svg>سریال‌ها<span class="count" id="c-series"></span></button>
       <button class="nav-btn" data-page="favorites"><svg class="i"><use href="#i-heart"/></svg>علاقه‌مندی‌ها<span class="count" id="c-fav"></span></button>
       <button class="nav-btn" data-page="recent"><svg class="i"><use href="#i-clock"/></svg>ادامهٔ تماشا<span class="count" id="c-recent"></span></button>
-      <button class="nav-btn" data-page="hidden"><svg class="i"><use href="#i-lock"/></svg>بخش مخفی<span class="count" id="c-hidden"></span></button>
       <div class="nav-title">مدیریت</div>
       <button class="nav-btn" data-page="folders"><svg class="i"><use href="#i-folder"/></svg>پوشه‌ها</button>
       <button class="nav-btn" data-page="settings"><svg class="i"><use href="#i-settings"/></svg>تنظیمات و ظاهر</button>
@@ -76,6 +76,7 @@
           <input id="q" placeholder="جستجوی نام، سال یا ژانر…" autocomplete="off">
           <kbd>Ctrl K</kbd>
         </label>
+        <button class="btn icon" id="btn-hidden" title="بخش مخفی"><svg class="i"><use href="#i-lock"/></svg></button>
         <button class="btn icon" id="btn-rescan" title="اسکن دوبارهٔ پوشه‌ها"><svg class="i"><use href="#i-refresh"/></svg></button>
       </header>
       <section class="content" id="content"></section>

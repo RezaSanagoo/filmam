@@ -24,7 +24,35 @@ pub struct AppState {
     pub fetching: AtomicBool,
     pub cancel: AtomicBool,
     /// Whether the hidden section has been opened with the password in this session.
-    pub unlocked: AtomicBool,
+    /// When the hidden section was last opened or used. It stays open for the "lock_minutes"
+    /// setting after that (0 = until the app closes).
+    pub unlocked: Mutex<Option<std::time::Instant>>,
+}
+
+impl AppState {
+    fn lock_minutes(&self) -> u64 {
+        db::get_setting(&self.conn(), "lock_minutes").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(15)
+    }
+
+    /// True when the hidden section is open; using it restarts the timer.
+    fn is_unlocked(&self) -> bool {
+        let minutes = self.lock_minutes();
+        let mut at = self.unlocked.lock().unwrap_or_else(|e| e.into_inner());
+        match *at {
+            Some(t) if minutes == 0 || t.elapsed().as_secs() < minutes * 60 => {
+                *at = Some(std::time::Instant::now());
+                true
+            }
+            _ => {
+                *at = None;
+                false
+            }
+        }
+    }
+
+    fn set_unlocked(&self, open: bool) {
+        *self.unlocked.lock().unwrap_or_else(|e| e.into_inner()) = open.then(std::time::Instant::now);
+    }
 }
 
 impl AppState {
@@ -216,7 +244,7 @@ const TITLE_COLS: &str = "t.id, t.kind, t.name, t.year, t.imdb_id, t.imdb_name, 
     t.runtime, t.end_year, t.certificate, t.poster, t.backdrop, t.meta, t.favorite, t.hidden, t.added_at, t.plot, t.plot_fa";
 
 fn ensure_unlocked(st: &AppState) -> AppResult<()> {
-    if st.unlocked.load(Ordering::SeqCst) {
+    if st.is_unlocked() {
         Ok(())
     } else {
         Err(AppError::invalid("بخش مخفی قفل است"))
@@ -397,7 +425,7 @@ pub fn file_play_info(st: State<AppState>, id: i64) -> AppResult<PlayInfo> {
         )
         .optional()?
         .ok_or(AppError::NotFound)?;
-    if hidden && !st.unlocked.load(Ordering::SeqCst) {
+    if hidden && !st.is_unlocked() {
         return Err(AppError::invalid("بخش مخفی قفل است"));
     }
     if !Path::new(&path).exists() {
@@ -782,7 +810,7 @@ pub fn meta_cancel(st: State<AppState>) {
 
 // ---------- settings ----------
 
-const SETTING_KEYS: &[&str] = &["proxy", "auto_meta", "tmdb_key"];
+const SETTING_KEYS: &[&str] = &["proxy", "auto_meta", "tmdb_key", "lock_minutes"];
 
 #[tauri::command]
 pub fn settings_get(st: State<AppState>) -> AppResult<Value> {
@@ -852,7 +880,7 @@ pub struct LockStatus {
 pub fn lock_status(st: State<AppState>) -> AppResult<LockStatus> {
     Ok(LockStatus {
         has_password: db::get_setting(&st.conn(), LOCK_KEY)?.is_some(),
-        unlocked: st.unlocked.load(Ordering::SeqCst),
+        unlocked: st.is_unlocked(),
     })
 }
 
@@ -865,14 +893,14 @@ pub fn lock_set_password(st: State<AppState>, old: Option<String>, new: String) 
     }
     let hash = hash_password(&new)?;
     db::set_setting(&st.conn(), LOCK_KEY, &hash)?;
-    st.unlocked.store(true, Ordering::SeqCst);
+    st.set_unlocked(true);
     Ok(())
 }
 
 #[tauri::command]
 pub fn lock_unlock(st: State<AppState>, password: String) -> AppResult<()> {
     if check_password(&st, &password)? {
-        st.unlocked.store(true, Ordering::SeqCst);
+        st.set_unlocked(true);
         Ok(())
     } else {
         Err(AppError::invalid("رمز درست نیست"))
@@ -881,7 +909,7 @@ pub fn lock_unlock(st: State<AppState>, password: String) -> AppResult<()> {
 
 #[tauri::command]
 pub fn lock_lock(st: State<AppState>) {
-    st.unlocked.store(false, Ordering::SeqCst);
+    st.set_unlocked(false);
 }
 
 /// Hiding needs a password to exist; showing again needs the section unlocked.
