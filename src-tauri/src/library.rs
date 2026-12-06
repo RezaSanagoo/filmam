@@ -1,7 +1,7 @@
 //! Commands the UI calls: folders, titles, IMDb data, playback and settings.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use rusqlite::{params, types::ValueRef, Connection, OptionalExtension, Params};
@@ -23,15 +23,17 @@ pub struct AppState {
     pub posters: PathBuf,
     pub fetching: AtomicBool,
     pub cancel: AtomicBool,
-    /// Whether the hidden section has been opened with the password in this session.
     /// When the hidden section was last opened or used. It stays open for the "lock_minutes"
     /// setting after that (0 = until the app closes).
     pub unlocked: Mutex<Option<std::time::Instant>>,
+    /// Copy of the "lock_minutes" setting. Kept here so checking the lock never needs the
+    /// database: reading it there while a command held the database locked froze the app.
+    pub lock_minutes: AtomicU64,
 }
 
 impl AppState {
     fn lock_minutes(&self) -> u64 {
-        db::get_setting(&self.conn(), "lock_minutes").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(15)
+        self.lock_minutes.load(Ordering::SeqCst)
     }
 
     /// True when the hidden section is open; using it restarts the timer.
@@ -56,8 +58,34 @@ impl AppState {
 }
 
 impl AppState {
+    /// The database. A wait longer than a few seconds is written to the log with the caller's
+    /// place in the code, so a hang can be traced.
+    #[track_caller]
     fn conn(&self) -> std::sync::MutexGuard<'_, Connection> {
-        self.db.lock().unwrap_or_else(|e| e.into_inner())
+        if let Ok(g) = self.db.try_lock() {
+            return g;
+        }
+        let at = std::panic::Location::caller();
+        let start = std::time::Instant::now();
+        let mut warned = false;
+        loop {
+            match self.db.try_lock() {
+                Ok(g) => {
+                    if warned {
+                        crate::log!("database free again after {:.1}s at {at}", start.elapsed().as_secs_f32());
+                    }
+                    return g;
+                }
+                Err(std::sync::TryLockError::Poisoned(p)) => return p.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if !warned && start.elapsed().as_secs() >= 3 {
+                        crate::log!("waiting for the database for 3s at {at}");
+                        warned = true;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
+        }
     }
 }
 
@@ -163,10 +191,21 @@ fn scan_folder(st: &AppState, id: i64) -> AppResult<scan::ScanReport> {
         return Err(AppError::invalid(format!("پوشهٔ «{path}» پیدا نشد (شاید دیسک وصل نیست)")));
     }
     // Walking the disk can take a while: do it without holding the database.
+    let t0 = std::time::Instant::now();
+    crate::log!("scan start: {path}");
     let found = scan::walk(Path::new(&path));
+    crate::log!("scan walked {} videos in {:.1}s", found.len(), t0.elapsed().as_secs_f32());
     let mut conn = st.conn();
-    let (report, posters) = scan::apply(&mut conn, id, scan::hint_of(&hint), &found)?;
+    let r = scan::apply(&mut conn, id, scan::hint_of(&hint), &found);
     drop(conn);
+    let (report, posters) = match r {
+        Ok(x) => x,
+        Err(e) => {
+            crate::log!("scan failed: {e}");
+            return Err(e);
+        }
+    };
+    crate::log!("scan done in {:.1}s: {} added, {} removed", t0.elapsed().as_secs_f32(), report.added, report.removed);
     remove_posters(st, &posters);
     Ok(report)
 }
@@ -838,6 +877,10 @@ pub async fn settings_set(st: State<'_, AppState>, key: String, value: String) -
     if key == "proxy" && !value.trim().is_empty() {
         imdb::client(Some(&value))?;
     }
+    if key == "lock_minutes" {
+        let m = value.trim().parse().map_err(|_| AppError::invalid("عدد درست نیست"))?;
+        st.lock_minutes.store(m, Ordering::SeqCst);
+    }
     db::set_setting(&st.conn(), &key, value.trim())
 }
 
@@ -886,10 +929,8 @@ pub struct LockStatus {
 
 #[tauri::command]
 pub async fn lock_status(st: State<'_, AppState>) -> AppResult<LockStatus> {
-    Ok(LockStatus {
-        has_password: db::get_setting(&st.conn(), LOCK_KEY)?.is_some(),
-        unlocked: st.is_unlocked(),
-    })
+    let has_password = db::get_setting(&st.conn(), LOCK_KEY)?.is_some();
+    Ok(LockStatus { has_password, unlocked: st.is_unlocked() })
 }
 
 /// Sets the password the first time, or changes it (the old one is needed then).
@@ -957,4 +998,33 @@ pub async fn stats(st: State<'_, AppState>) -> AppResult<Value> {
     )?
     .pop()
     .unwrap_or(Value::Null))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> AppState {
+        AppState {
+            db: Mutex::new(db::open_in_memory()),
+            posters: std::env::temp_dir().join("filmam-test-posters"),
+            fetching: AtomicBool::new(false),
+            cancel: AtomicBool::new(false),
+            unlocked: Mutex::new(None),
+            lock_minutes: AtomicU64::new(15),
+        }
+    }
+
+    /// Checking the hidden-section lock while the database is held must not wait for it
+    /// (that froze v0.3.0 and v0.3.1).
+    #[test]
+    fn lock_check_does_not_need_the_database() {
+        let st = state();
+        let _held = st.conn();
+        assert!(!st.is_unlocked());
+        st.set_unlocked(true);
+        assert!(st.is_unlocked());
+        st.lock_minutes.store(0, Ordering::SeqCst);
+        assert!(st.is_unlocked());
+    }
 }

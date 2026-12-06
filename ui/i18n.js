@@ -129,7 +129,7 @@ const EN = {
   "عنوانی با همین نام و نوع وجود دارد": "A title with this name and type already exists", "فایل خوانده نشد": "Could not read the file",
   "فایل پیدا نشد (شاید دیسک وصل نیست)": "File not found (the drive may not be connected)", "نام خالی است": "The name is empty",
   "پاسخ IMDb قابل خواندن نبود": "Could not read IMDb's answer", "کلید TMDB درست نیست": "The TMDB key is not valid",
-  "کلید TMDB وارد نشده است": "No TMDB key entered", "یافت نشد": "Not found",
+  "کلید TMDB وارد نشده است": "No TMDB key entered", "یافت نشد": "Not found", "عدد درست نیست": "Not a valid number",
 };
 
 // Messages from the app core that carry details after a fixed start.

@@ -2,12 +2,13 @@ mod db;
 mod error;
 mod imdb;
 mod library;
+mod log;
 mod parse;
 mod scan;
 mod subs;
 mod tmdb;
 
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::Mutex;
 
 use tauri::Manager;
@@ -20,13 +21,16 @@ pub fn run() {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&dir)?;
+            log::init(dir.join("filmam.log"));
             let conn = db::open(&dir.join("filmam.db"))?;
+            let lock_minutes = db::get_setting(&conn, "lock_minutes").ok().flatten().and_then(|v| v.parse().ok()).unwrap_or(15);
             app.manage(library::AppState {
                 db: Mutex::new(conn),
                 posters: dir.join("posters"),
                 fetching: AtomicBool::new(false),
                 cancel: AtomicBool::new(false),
                 unlocked: Mutex::new(None),
+                lock_minutes: AtomicU64::new(lock_minutes),
             });
             library::allow_all_folders(app.handle());
             Ok(())
