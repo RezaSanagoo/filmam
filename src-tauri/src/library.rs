@@ -132,7 +132,7 @@ fn remove_posters(st: &AppState, names: &[String]) {
 // ---------- folders ----------
 
 #[tauri::command]
-pub fn folders_list(st: State<AppState>) -> AppResult<Vec<Value>> {
+pub async fn folders_list(st: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let conn = st.conn();
     let mut list = rows(
         &conn,
@@ -147,6 +147,13 @@ pub fn folders_list(st: State<AppState>) -> AppResult<Vec<Value>> {
         f["exists"] = Value::from(exists);
     }
     Ok(list)
+}
+
+async fn scan_folder_bg(app: &AppHandle, id: i64) -> AppResult<scan::ScanReport> {
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || scan_folder(&app.state::<AppState>(), id))
+        .await
+        .map_err(|e| AppError::invalid(e.to_string()))?
 }
 
 fn scan_folder(st: &AppState, id: i64) -> AppResult<scan::ScanReport> {
@@ -181,11 +188,11 @@ pub async fn folder_add(app: AppHandle, path: String, hint: String) -> AppResult
         conn.last_insert_rowid()
     };
     allow_media(&app, &path);
-    scan_folder(&st, id)
+    scan_folder_bg(&app, id).await
 }
 
 #[tauri::command]
-pub fn folder_remove(st: State<AppState>, id: i64) -> AppResult<()> {
+pub async fn folder_remove(st: State<'_, AppState>, id: i64) -> AppResult<()> {
     let conn = st.conn();
     conn.execute("DELETE FROM files WHERE folder_id = ?1", [id])?;
     conn.execute("DELETE FROM folders WHERE id = ?1", [id])?;
@@ -207,7 +214,7 @@ pub async fn folder_set_hint(app: AppHandle, id: i64, hint: String) -> AppResult
         conn.execute("INSERT INTO temp.keep SELECT path, position, duration, watched, last_played FROM files WHERE folder_id = ?1", [id])?;
         conn.execute("DELETE FROM files WHERE folder_id = ?1", [id])?;
     }
-    let report = scan_folder(&st, id)?;
+    let report = scan_folder_bg(&app, id).await?;
     let conn = st.conn();
     conn.execute(
         "UPDATE files SET position = k.position, duration = k.duration, watched = k.watched, last_played = k.last_played
@@ -228,7 +235,7 @@ pub async fn scan_all(app: AppHandle) -> AppResult<scan::ScanReport> {
     let mut total = scan::ScanReport::default();
     for id in ids {
         // A folder on a disk that is not plugged in is skipped, not emptied.
-        if let Ok(r) = scan_folder(&st, id) {
+        if let Ok(r) = scan_folder_bg(&app, id).await {
             total.files += r.files;
             total.added += r.added;
             total.removed += r.removed;
@@ -253,7 +260,7 @@ fn ensure_unlocked(st: &AppState) -> AppResult<()> {
 
 /// Titles of the library, or of the hidden section when `hidden` (needs the password first).
 #[tauri::command]
-pub fn titles_list(st: State<AppState>, hidden: Option<bool>) -> AppResult<Vec<Value>> {
+pub async fn titles_list(st: State<'_, AppState>, hidden: Option<bool>) -> AppResult<Vec<Value>> {
     let hidden = hidden.unwrap_or(false);
     if hidden {
         ensure_unlocked(&st)?;
@@ -280,7 +287,7 @@ pub fn titles_list(st: State<AppState>, hidden: Option<bool>) -> AppResult<Vec<V
 }
 
 #[tauri::command]
-pub fn title_get(st: State<AppState>, id: i64) -> AppResult<Value> {
+pub async fn title_get(st: State<'_, AppState>, id: i64) -> AppResult<Value> {
     let conn = st.conn();
     let t = rows(&conn, &format!("SELECT {TITLE_COLS}, t.directors, t.cast_names FROM titles t WHERE t.id = ?1"), [id])?
         .pop()
@@ -318,7 +325,7 @@ fn title_files(conn: &Connection, mut t: Value) -> AppResult<Value> {
 
 /// Files started but not finished, newest first, for «ادامهٔ تماشا».
 #[tauri::command]
-pub fn continue_list(st: State<AppState>) -> AppResult<Vec<Value>> {
+pub async fn continue_list(st: State<'_, AppState>) -> AppResult<Vec<Value>> {
     let conn = st.conn();
     rows(
         &conn,
@@ -332,13 +339,13 @@ pub fn continue_list(st: State<AppState>) -> AppResult<Vec<Value>> {
 }
 
 #[tauri::command]
-pub fn title_set_favorite(st: State<AppState>, id: i64, favorite: bool) -> AppResult<()> {
+pub async fn title_set_favorite(st: State<'_, AppState>, id: i64, favorite: bool) -> AppResult<()> {
     st.conn().execute("UPDATE titles SET favorite = ?1 WHERE id = ?2", params![favorite, id])?;
     Ok(())
 }
 
 #[tauri::command]
-pub fn title_set_watched(st: State<AppState>, id: i64, watched: bool) -> AppResult<()> {
+pub async fn title_set_watched(st: State<'_, AppState>, id: i64, watched: bool) -> AppResult<()> {
     st.conn().execute(
         "UPDATE files SET watched = ?1, position = CASE WHEN ?1 THEN position ELSE 0 END WHERE title_id = ?2",
         params![watched, id],
@@ -347,7 +354,7 @@ pub fn title_set_watched(st: State<AppState>, id: i64, watched: bool) -> AppResu
 }
 
 #[tauri::command]
-pub fn title_rename(st: State<AppState>, id: i64, name: String, year: Option<i64>) -> AppResult<()> {
+pub async fn title_rename(st: State<'_, AppState>, id: i64, name: String, year: Option<i64>) -> AppResult<()> {
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::invalid("نام خالی است"));
@@ -361,7 +368,7 @@ pub fn title_rename(st: State<AppState>, id: i64, name: String, year: Option<i64
 
 /// Changes a title between movie and series.
 #[tauri::command]
-pub fn title_set_kind(st: State<AppState>, id: i64, kind: String) -> AppResult<()> {
+pub async fn title_set_kind(st: State<'_, AppState>, id: i64, kind: String) -> AppResult<()> {
     let kind = if kind == "series" { "series" } else { "movie" };
     let conn = st.conn();
     let r = conn.execute(
@@ -384,7 +391,7 @@ fn file_path(st: &AppState, id: i64) -> AppResult<String> {
 }
 
 #[tauri::command]
-pub fn file_play_external(app: AppHandle, st: State<AppState>, id: i64) -> AppResult<()> {
+pub async fn file_play_external(app: AppHandle, st: State<'_, AppState>, id: i64) -> AppResult<()> {
     let path = file_path(&st, id)?;
     if !Path::new(&path).exists() {
         return Err(AppError::invalid("فایل پیدا نشد (شاید دیسک وصل نیست)"));
@@ -395,7 +402,7 @@ pub fn file_play_external(app: AppHandle, st: State<AppState>, id: i64) -> AppRe
 }
 
 #[tauri::command]
-pub fn file_reveal(app: AppHandle, st: State<AppState>, id: i64) -> AppResult<()> {
+pub async fn file_reveal(app: AppHandle, st: State<'_, AppState>, id: i64) -> AppResult<()> {
     let path = file_path(&st, id)?;
     app.opener().reveal_item_in_dir(&path).map_err(|e| AppError::invalid(e.to_string()))
 }
@@ -413,7 +420,7 @@ pub struct PlayInfo {
 }
 
 #[tauri::command]
-pub fn file_play_info(st: State<AppState>, id: i64) -> AppResult<PlayInfo> {
+pub async fn file_play_info(st: State<'_, AppState>, id: i64) -> AppResult<PlayInfo> {
     let conn = st.conn();
     type Row = (String, i64, Option<i64>, Option<i64>, f64, bool, String, Option<String>, bool);
     let (path, title_id, season, episode, position, watched, name, sub_path, hidden): Row = conn
@@ -462,7 +469,7 @@ pub fn file_play_info(st: State<AppState>, id: i64) -> AppResult<PlayInfo> {
 }
 
 #[tauri::command]
-pub fn file_progress(st: State<AppState>, id: i64, position: f64, duration: f64) -> AppResult<()> {
+pub async fn file_progress(st: State<'_, AppState>, id: i64, position: f64, duration: f64) -> AppResult<()> {
     let done = duration > 0.0 && position / duration > 0.92;
     st.conn().execute(
         "UPDATE files SET position = ?1, duration = ?2, watched = CASE WHEN ?3 THEN 1 ELSE watched END,
@@ -474,7 +481,7 @@ pub fn file_progress(st: State<AppState>, id: i64, position: f64, duration: f64)
 
 /// Loads a subtitle file the person picked and remembers it for this video.
 #[tauri::command]
-pub fn subtitle_load(st: State<AppState>, file_id: i64, path: String) -> AppResult<subs::Subtitle> {
+pub async fn subtitle_load(st: State<'_, AppState>, file_id: i64, path: String) -> AppResult<subs::Subtitle> {
     let mut sub = subs::load(Path::new(&path)).ok_or_else(|| AppError::invalid("این فایل زیرنویس خوانده نشد (SRT، VTT، ASS)"))?;
     sub.label = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or(sub.label);
     st.conn().execute("UPDATE files SET sub_path = ?1 WHERE id = ?2", params![path, file_id])?;
@@ -482,7 +489,7 @@ pub fn subtitle_load(st: State<AppState>, file_id: i64, path: String) -> AppResu
 }
 
 #[tauri::command]
-pub fn file_set_watched(st: State<AppState>, id: i64, watched: bool) -> AppResult<()> {
+pub async fn file_set_watched(st: State<'_, AppState>, id: i64, watched: bool) -> AppResult<()> {
     st.conn().execute("UPDATE files SET watched = ?1, position = 0 WHERE id = ?2", params![watched, id])?;
     Ok(())
 }
@@ -643,7 +650,7 @@ pub async fn meta_apply(app: AppHandle, title_id: i64, imdb_id: String) -> AppRe
 }
 
 #[tauri::command]
-pub fn meta_clear(st: State<AppState>, title_id: i64) -> AppResult<()> {
+pub async fn meta_clear(st: State<'_, AppState>, title_id: i64) -> AppResult<()> {
     let conn = st.conn();
     let (poster, backdrop): (Option<String>, Option<String>) =
         conn.query_row("SELECT poster, backdrop FROM titles WHERE id = ?1", [title_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
@@ -661,7 +668,7 @@ pub fn meta_clear(st: State<AppState>, title_id: i64) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn poster_set_file(st: State<AppState>, title_id: i64, path: String) -> AppResult<String> {
+pub async fn poster_set_file(st: State<'_, AppState>, title_id: i64, path: String) -> AppResult<String> {
     let bytes = std::fs::read(&path).map_err(|_| AppError::invalid("فایل خوانده نشد"))?;
     save_poster_bytes(&st, title_id, &bytes)
 }
@@ -724,7 +731,7 @@ async fn auto_match(st: &AppState, c: &reqwest::Client, id: i64, kind: &str, nam
 /// Fetches IMDb data for titles that have none yet (or for every title when `all`), in the
 /// background. Progress arrives as "meta-progress" events and the end as "meta-done".
 #[tauri::command]
-pub fn meta_fetch(app: AppHandle, mode: String) -> AppResult<bool> {
+pub async fn meta_fetch(app: AppHandle, mode: String) -> AppResult<bool> {
     let all = mode == "all";
     let art_only = mode == "tmdb";
     if art_only && tmdb_key(&app.state::<AppState>()).is_none() {
@@ -804,8 +811,9 @@ async fn tmdb_art_only(st: &AppState, c: &reqwest::Client, id: i64, imdb_id: &st
 }
 
 #[tauri::command]
-pub fn meta_cancel(st: State<AppState>) {
+pub async fn meta_cancel(st: State<'_, AppState>) -> AppResult<()> {
     st.cancel.store(true, Ordering::SeqCst);
+    Ok(())
 }
 
 // ---------- settings ----------
@@ -813,7 +821,7 @@ pub fn meta_cancel(st: State<AppState>) {
 const SETTING_KEYS: &[&str] = &["proxy", "auto_meta", "tmdb_key", "lock_minutes"];
 
 #[tauri::command]
-pub fn settings_get(st: State<AppState>) -> AppResult<Value> {
+pub async fn settings_get(st: State<'_, AppState>) -> AppResult<Value> {
     let conn = st.conn();
     let mut m = Map::new();
     for k in SETTING_KEYS {
@@ -823,7 +831,7 @@ pub fn settings_get(st: State<AppState>) -> AppResult<Value> {
 }
 
 #[tauri::command]
-pub fn settings_set(st: State<AppState>, key: String, value: String) -> AppResult<()> {
+pub async fn settings_set(st: State<'_, AppState>, key: String, value: String) -> AppResult<()> {
     if !SETTING_KEYS.contains(&key.as_str()) {
         return Err(AppError::invalid("تنظیم ناشناخته"));
     }
@@ -877,7 +885,7 @@ pub struct LockStatus {
 }
 
 #[tauri::command]
-pub fn lock_status(st: State<AppState>) -> AppResult<LockStatus> {
+pub async fn lock_status(st: State<'_, AppState>) -> AppResult<LockStatus> {
     Ok(LockStatus {
         has_password: db::get_setting(&st.conn(), LOCK_KEY)?.is_some(),
         unlocked: st.is_unlocked(),
@@ -886,7 +894,7 @@ pub fn lock_status(st: State<AppState>) -> AppResult<LockStatus> {
 
 /// Sets the password the first time, or changes it (the old one is needed then).
 #[tauri::command]
-pub fn lock_set_password(st: State<AppState>, old: Option<String>, new: String) -> AppResult<()> {
+pub async fn lock_set_password(st: State<'_, AppState>, old: Option<String>, new: String) -> AppResult<()> {
     let has = db::get_setting(&st.conn(), LOCK_KEY)?.is_some();
     if has && !check_password(&st, old.as_deref().unwrap_or(""))? {
         return Err(AppError::invalid("رمز فعلی درست نیست"));
@@ -898,7 +906,7 @@ pub fn lock_set_password(st: State<AppState>, old: Option<String>, new: String) 
 }
 
 #[tauri::command]
-pub fn lock_unlock(st: State<AppState>, password: String) -> AppResult<()> {
+pub async fn lock_unlock(st: State<'_, AppState>, password: String) -> AppResult<()> {
     if check_password(&st, &password)? {
         st.set_unlocked(true);
         Ok(())
@@ -908,13 +916,14 @@ pub fn lock_unlock(st: State<AppState>, password: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn lock_lock(st: State<AppState>) {
+pub async fn lock_lock(st: State<'_, AppState>) -> AppResult<()> {
     st.set_unlocked(false);
+    Ok(())
 }
 
 /// Hiding needs a password to exist; showing again needs the section unlocked.
 #[tauri::command]
-pub fn title_set_hidden(st: State<AppState>, id: i64, hidden: bool) -> AppResult<()> {
+pub async fn title_set_hidden(st: State<'_, AppState>, id: i64, hidden: bool) -> AppResult<()> {
     if db::get_setting(&st.conn(), LOCK_KEY)?.is_none() {
         return Err(AppError::invalid("ابتدا برای بخش مخفی رمز بگذارید"));
     }
@@ -924,7 +933,7 @@ pub fn title_set_hidden(st: State<AppState>, id: i64, hidden: bool) -> AppResult
 }
 
 #[tauri::command]
-pub fn open_imdb(app: AppHandle, imdb_id: String) -> AppResult<()> {
+pub async fn open_imdb(app: AppHandle, imdb_id: String) -> AppResult<()> {
     let id = imdb::imdb_id_in(&imdb_id).ok_or(AppError::NotFound)?;
     app.opener()
         .open_url(format!("https://www.imdb.com/title/{id}/"), None::<&str>)
@@ -932,7 +941,7 @@ pub fn open_imdb(app: AppHandle, imdb_id: String) -> AppResult<()> {
 }
 
 #[tauri::command]
-pub fn stats(st: State<AppState>) -> AppResult<Value> {
+pub async fn stats(st: State<'_, AppState>) -> AppResult<Value> {
     let conn = st.conn();
     Ok(rows(
         &conn,

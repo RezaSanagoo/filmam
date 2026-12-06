@@ -31,7 +31,13 @@ pub fn run() {
             library::allow_all_folders(app.handle());
             Ok(())
         })
-        .register_uri_scheme_protocol("poster", |ctx, req| library::serve_poster(ctx.app_handle(), req.uri().path()))
+        // Posters are read from disk on a worker thread so a page full of them never
+        // holds up the window.
+        .register_asynchronous_uri_scheme_protocol("poster", |ctx, req, responder| {
+            let app = ctx.app_handle().clone();
+            let path = req.uri().path().to_string();
+            tauri::async_runtime::spawn_blocking(move || responder.respond(library::serve_poster(&app, &path)));
+        })
         .invoke_handler(tauri::generate_handler![
             library::folders_list,
             library::folder_add,
