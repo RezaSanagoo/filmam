@@ -32,6 +32,9 @@ export function hostSiteUrl(env = globalThis.process?.env || {}) {
     if (url.hostname.endsWith('.pages.dev') && labels.length > 3) url.hostname = labels.slice(1).join('.')
     return url.origin + '/'
   }
+  // Cloudflare Workers Builds gives no address; the site is served from the root.
+  // Set SITE_URL in the build variables for the right canonical address.
+  if (env.WORKERS_CI) return 'https://filmam.workers.dev/'
   if (env.NETLIFY && env.URL) return env.URL
   if (env.VERCEL_PROJECT_PRODUCTION_URL) return 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL
   return undefined
