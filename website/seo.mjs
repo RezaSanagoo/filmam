@@ -22,8 +22,23 @@ export const pages = {
   },
 }
 
-export function siteUrlFrom(value = DEFAULT_SITE_URL) {
-  const url = new URL(value || DEFAULT_SITE_URL)
+// Without SITE_URL, a build on Cloudflare Pages, Netlify or Vercel uses that host's
+// production address, so assets are not looked up under GitHub Pages' /filmam/ path.
+export function hostSiteUrl(env = globalThis.process?.env || {}) {
+  if (env.CF_PAGES_URL) {
+    const url = new URL(env.CF_PAGES_URL)
+    const labels = url.hostname.split('.')
+    // <deployment or branch>.<project>.pages.dev → <project>.pages.dev
+    if (url.hostname.endsWith('.pages.dev') && labels.length > 3) url.hostname = labels.slice(1).join('.')
+    return url.origin + '/'
+  }
+  if (env.NETLIFY && env.URL) return env.URL
+  if (env.VERCEL_PROJECT_PRODUCTION_URL) return 'https://' + env.VERCEL_PROJECT_PRODUCTION_URL
+  return undefined
+}
+
+export function siteUrlFrom(value) {
+  const url = new URL(value || hostSiteUrl() || DEFAULT_SITE_URL)
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
     throw new Error('SITE_URL must be a public HTTP(S) URL without credentials, a query, or a fragment.')
   }
