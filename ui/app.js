@@ -710,6 +710,7 @@ const ACCENTS = [["crimson", 352, 78], ["amber", 38, 92], ["teal", 172, 66], ["b
 
 async function renderSettings() {
   const s = await invoke("settings_get");
+  await mpvAvailable();
   if (S.page !== "settings") return;
   const p = S.prefs;
   const seg = (key, opts) => `<div class="seg">${opts.map(([v, l]) => `<button class="${String(p[key]) === String(v) ? "on" : ""}" data-pref="${key}" data-v="${v}">${l}</button>`).join("")}</div>`;
@@ -729,8 +730,15 @@ async function renderSettings() {
       ${row(tr("نمایش امتیاز روی پوستر"), "", tog("showRating"))}
       ${row(tr("نمایش کیفیت و دوبله روی پوستر"), "", tog("showBadges"))}
     </div>
-    <div class="panel"><h3>${tr("پخش")}</h3><p class="muted">${tr("پخش‌کنندهٔ داخلی بیشتر فایل‌های MP4 و MKV با تصویر H.264 را پخش می‌کند. برای فایل‌هایی با صدای AC3/DTS، چند صدا (دوبله و اصلی) یا HEVC بهتر است با برنامهٔ سیستم (مثل VLC یا PotPlayer) پخش شوند.")}</p>
-      ${row(tr("پخش‌کنندهٔ پیش‌فرض"), "", seg("player", [["internal", tr("داخلی فیلمام")], ["system", tr("برنامهٔ پیش‌فرض ویندوز")]]))}
+    <div class="panel"><h3>${tr("پخش")}</h3><p class="muted">${tr("پخش‌کنندهٔ فیلمام همهٔ فرمت‌ها را پخش می‌کند (HEVC، 4K، HDR، صدای AC3/DTS/TrueHD) و زیرنویس‌ها و صداهای داخل فایل را نشان می‌دهد. پخش‌کنندهٔ ساده فقط MP4 و MKV با تصویر H.264 را پخش می‌کند.")}</p>
+      ${row(tr("پخش‌کنندهٔ پیش‌فرض"), S.mpv === false ? tr("پخش‌کنندهٔ فیلمام در این نصب پیدا نشد") : "", seg("player", [["mpv", tr("فیلمام (حرفه‌ای)")], ["internal", tr("ساده")], ["system", tr("برنامهٔ پیش‌فرض ویندوز")]]))}
+      ${row(tr("زبان صدا"), tr("وقتی فایل چند صدا دارد"), seg("audioLang", [["fa", tr("دوبلهٔ فارسی")], ["orig", tr("صدای اصلی")]]))}
+      ${row(tr("زیرنویس"), tr("زیرنویس داخل فایل یا کنار آن"), seg("subLang", [["fa", tr("فارسی")], ["en", tr("انگلیسی")], ["none", tr("خاموش")]]))}
+      ${row(tr("اندازهٔ زیرنویس"), "", seg("subSize", [[80, tr("کوچک")], [100, tr("متوسط")], [130, tr("بزرگ")], [160, tr("خیلی بزرگ")]]))}
+      ${row(tr("رنگ زیرنویس"), "", `<div class="swatches">${SUB_COLORS.map((c) => `<button class="swatch ${p.subColor === c ? "on" : ""}" data-pref="subColor" data-v="${c}" style="background:${c}"></button>`).join("")}</div>`)}
+      ${row(tr("پس‌زمینهٔ زیرنویس"), "", seg("subBg", [[0, tr("بدون")], [30, tr("کم")], [60, tr("پررنگ")]]))}
+      ${row(tr("تمام‌صفحه"), tr("پخش‌کنندهٔ فیلمام تمام‌صفحه باز شود"), tog("fullscreen"))}
+      <p class="muted keys">${tr("کلیدها: Space توقف · ← → پرش · ↑ ↓ صدا · X سرعت دو برابر · A انتخاب صدا · C انتخاب زیرنویس · V نمایش زیرنویس · G/H جابه‌جایی زمان زیرنویس · N/P قسمت بعد و قبل · F تمام‌صفحه · کلیک راست منو")}</p>
       ${row(tr("پخش خودکار قسمت بعد"), tr("در سریال‌ها"), tog("autoNext"))}
       ${row(tr("پرش عقب و جلو"), tr("دکمه‌های پلیر و کلیدهای ← →"), seg("skip", [[5, tr("۵ ثانیه")], [10, tr("۱۰ ثانیه")], [15, tr("۱۵ ثانیه")], [30, tr("۳۰ ثانیه")], [60, tr("۱ دقیقه")]]))}
     </div>
@@ -794,10 +802,25 @@ async function playFile(fileId, external = false) {
     setTimeout(refreshQuiet, 800);
     return;
   }
+  if (S.prefs.player === "mpv" && (await mpvAvailable())) {
+    const p = S.prefs;
+    const prefs = { skip: +p.skip, subSize: +p.subSize, subColor: p.subColor, subBg: +p.subBg, subPos: Math.round(+p.subPos), audioLang: p.audioLang, subLang: p.subLang, fullscreen: !!p.fullscreen, uiLang: LANG };
+    try { await call("file_play_mpv", { id: fileId, prefs }); } catch { return; }
+    toast(tr("در حال باز کردن پخش‌کننده…"));
+    return;
+  }
   let info;
   try { info = await call("file_play_info", { id: fileId }); } catch { return; }
   openPlayer(info);
 }
+
+async function mpvAvailable() {
+  if (S.mpv === undefined) S.mpv = await invoke("mpv_available").catch(() => false);
+  return S.mpv;
+}
+
+// The mpv window closed (or moved to the next episode): show the new positions.
+listen("player-closed", () => refreshQuiet());
 
 async function refreshQuiet() {
   await loadData();

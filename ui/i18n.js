@@ -130,6 +130,16 @@ const EN = {
   "فایل پیدا نشد (شاید دیسک وصل نیست)": "File not found (the drive may not be connected)", "نام خالی است": "The name is empty",
   "پاسخ IMDb قابل خواندن نبود": "Could not read IMDb's answer", "کلید TMDB درست نیست": "The TMDB key is not valid",
   "کلید TMDB وارد نشده است": "No TMDB key entered", "یافت نشد": "Not found", "عدد درست نیست": "Not a valid number",
+  // player (0.4)
+  "پخش‌کنندهٔ فیلمام همهٔ فرمت‌ها را پخش می‌کند (HEVC، 4K، HDR، صدای AC3/DTS/TrueHD) و زیرنویس‌ها و صداهای داخل فایل را نشان می‌دهد. پخش‌کنندهٔ ساده فقط MP4 و MKV با تصویر H.264 را پخش می‌کند.": "The Filmam player plays every format (HEVC, 4K, HDR, AC3/DTS/TrueHD audio) and shows the subtitles and audio tracks inside the file. The simple player only plays MP4 and MKV with H.264 video.",
+  "پخش‌کنندهٔ فیلمام در این نصب پیدا نشد": "The Filmam player was not found in this installation",
+  "پخش‌کنندهٔ فیلمام (mpv) پیدا نشد": "The Filmam player (mpv) was not found",
+  "فیلمام (حرفه‌ای)": "Filmam (pro)", "ساده": "Simple", "زبان صدا": "Audio language", "وقتی فایل چند صدا دارد": "When a file has several audio tracks",
+  "دوبلهٔ فارسی": "Persian dub", "صدای اصلی": "Original audio", "زیرنویس داخل فایل یا کنار آن": "Subtitles inside the file or next to it",
+  "انگلیسی": "English", "خاموش": "Off", "اندازهٔ زیرنویس": "Subtitle size", "خیلی بزرگ": "Very large", "رنگ زیرنویس": "Subtitle colour",
+  "پس‌زمینهٔ زیرنویس": "Subtitle background", "بدون": "None", "کم": "Light", "پررنگ": "Strong", "تمام‌صفحه": "Full screen",
+  "پخش‌کنندهٔ فیلمام تمام‌صفحه باز شود": "Open the Filmam player in full screen", "در حال باز کردن پخش‌کننده…": "Opening the player…",
+  "کلیدها: Space توقف · ← → پرش · ↑ ↓ صدا · X سرعت دو برابر · A انتخاب صدا · C انتخاب زیرنویس · V نمایش زیرنویس · G/H جابه‌جایی زمان زیرنویس · N/P قسمت بعد و قبل · F تمام‌صفحه · کلیک راست منو": "Keys: Space pause · ← → skip · ↑ ↓ volume · X double speed · A audio track · C subtitles · V show subtitles · G/H subtitle timing · N/P next and previous episode · F full screen · right click menu",
 };
 
 // Messages from the app core that carry details after a fixed start.

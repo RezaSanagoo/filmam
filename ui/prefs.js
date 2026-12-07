@@ -11,7 +11,10 @@ const DEFAULT_PREFS = {
   radius: "md",       // corners: sq | md | round
   blur: true,         // blurred poster behind pages
   motion: true,       // animations
-  player: "internal", // internal | system
+  player: "mpv",      // mpv (Filmam player) | internal (simple, in the window) | system
+  audioLang: "fa",    // fa: prefer Persian dub | orig: original track
+  subLang: "fa",      // fa | en | none
+  fullscreen: true,   // mpv opens full screen
   showRating: true,
   showBadges: true,
   autoNext: true,
@@ -27,7 +30,10 @@ const PREFS_KEY = "filmam.prefs";
 
 function loadPrefs() {
   try {
-    return { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+    const p = { ...DEFAULT_PREFS, ...JSON.parse(localStorage.getItem(PREFS_KEY) || "{}") };
+    // 0.4: the new mpv player replaces the old default.
+    if (!p.v4) { if (p.player === "internal") p.player = "mpv"; p.v4 = true; }
+    return p;
   } catch {
     return { ...DEFAULT_PREFS };
   }

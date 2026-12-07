@@ -3,3 +3,5 @@
 *.db
 *.db-wal
 *.db-shm
+/src-tauri/mpv/*
+!/src-tauri/mpv/.gitkeep

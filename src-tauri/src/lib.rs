@@ -4,6 +4,7 @@ mod imdb;
 mod library;
 mod log;
 mod parse;
+mod player;
 mod scan;
 mod subs;
 mod tmdb;
@@ -32,6 +33,7 @@ pub fn run() {
                 unlocked: Mutex::new(None),
                 lock_minutes: AtomicU64::new(lock_minutes),
             });
+            app.manage(player::PlayerState::default());
             library::allow_all_folders(app.handle());
             Ok(())
         })
@@ -59,6 +61,8 @@ pub fn run() {
             library::file_reveal,
             library::file_play_info,
             library::file_progress,
+            library::file_play_mpv,
+            library::mpv_available,
             library::file_set_watched,
             library::meta_search,
             library::meta_apply,

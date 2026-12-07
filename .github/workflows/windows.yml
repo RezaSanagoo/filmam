@@ -19,6 +19,30 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
+      # The player: mpv (shinchiro's Windows build) with the uosc interface and thumbfast
+      # seek previews, plus the Peyda fonts for subtitles. Lands in the installer as resources/mpv.
+      - name: Download mpv, uosc and thumbfast
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dst = "src-tauri/mpv"
+          $assets = gh api repos/shinchiro/mpv-winbuild-cmake/releases/latest --jq '.assets[].name'
+          $name = $assets | Where-Object { $_ -match '^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$' } | Select-Object -First 1
+          if (-not $name) { throw "mpv asset not found in: $assets" }
+          Write-Host "mpv: $name"
+          gh release download --repo shinchiro/mpv-winbuild-cmake --pattern $name --dir $env:RUNNER_TEMP
+          7z x "$env:RUNNER_TEMP/$name" "-o$dst" -y | Out-Null
+          if (-not (Test-Path "$dst/mpv.exe")) { throw "mpv.exe missing after extract" }
+          $cfg = "$dst/portable_config"
+          New-Item -ItemType Directory -Force "$cfg/scripts", "$cfg/fonts", "$cfg/script-opts" | Out-Null
+          Invoke-WebRequest https://github.com/tomasklaen/uosc/releases/latest/download/uosc.zip -OutFile "$env:RUNNER_TEMP/uosc.zip"
+          Expand-Archive "$env:RUNNER_TEMP/uosc.zip" -DestinationPath $cfg -Force
+          Invoke-WebRequest https://raw.githubusercontent.com/po5/thumbfast/master/thumbfast.lua -OutFile "$cfg/scripts/thumbfast.lua"
+          Copy-Item ui/fonts/PeydaFaNum-Regular.ttf, ui/fonts/PeydaFaNum-Bold.ttf "$cfg/fonts/"
+          Set-Content "$cfg/script-opts/thumbfast.conf" "network=no`nhwdec=yes`n"
+          Get-ChildItem -Recurse $dst | Select-Object -ExpandProperty FullName
       - name: Tests
         working-directory: src-tauri
         run: cargo test

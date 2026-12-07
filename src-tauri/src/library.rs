@@ -509,6 +509,11 @@ pub async fn file_play_info(st: State<'_, AppState>, id: i64) -> AppResult<PlayI
 
 #[tauri::command]
 pub async fn file_progress(st: State<'_, AppState>, id: i64, position: f64, duration: f64) -> AppResult<()> {
+    save_progress(&st, id, position, duration)
+}
+
+/// Saves where playback stopped; past 92 % the file counts as watched and starts over next time.
+pub fn save_progress(st: &AppState, id: i64, position: f64, duration: f64) -> AppResult<()> {
     let done = duration > 0.0 && position / duration > 0.92;
     st.conn().execute(
         "UPDATE files SET position = ?1, duration = ?2, watched = CASE WHEN ?3 THEN 1 ELSE watched END,
@@ -516,6 +521,43 @@ pub async fn file_progress(st: State<'_, AppState>, id: i64, position: f64, dura
         params![if done { 0.0 } else { position }, duration, done, id],
     )?;
     Ok(())
+}
+
+#[tauri::command]
+pub async fn mpv_available(app: AppHandle) -> AppResult<bool> {
+    Ok(crate::player::mpv_path(&app).is_some())
+}
+
+/// Plays a file in Filmam's mpv player, with the other episodes of the series as a playlist.
+#[tauri::command]
+pub async fn file_play_mpv(app: AppHandle, st: State<'_, AppState>, id: i64, prefs: crate::player::MpvPrefs) -> AppResult<()> {
+    let launch = {
+        let conn = st.conn();
+        let (title_id, hidden, position, watched): (i64, bool, f64, bool) = conn
+            .query_row(
+                "SELECT f.title_id, t.hidden, f.position, f.watched FROM files f JOIN titles t ON t.id = f.title_id WHERE f.id = ?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .optional()?
+            .ok_or(AppError::NotFound)?;
+        if hidden && !st.is_unlocked() {
+            return Err(AppError::invalid("بخش مخفی قفل است"));
+        }
+        let files: Vec<(i64, String, Option<String>)> = conn
+            .prepare("SELECT id, path, sub_path FROM files WHERE title_id = ?1 ORDER BY COALESCE(season, 0), COALESCE(episode, 0), path")?
+            .query_map([title_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?;
+        conn.execute("UPDATE files SET last_played = datetime('now', 'localtime') WHERE id = ?1", [id])?;
+        let start_index = files.iter().position(|f| f.0 == id).unwrap_or(0);
+        crate::player::Launch { files, start_index, start_pos: if watched { 0.0 } else { position } }
+    };
+    if !Path::new(&launch.files[launch.start_index].1).exists() {
+        return Err(AppError::invalid("فایل پیدا نشد (شاید دیسک وصل نیست)"));
+    }
+    tauri::async_runtime::spawn_blocking(move || crate::player::launch(&app, launch, &prefs))
+        .await
+        .map_err(|e| AppError::invalid(e.to_string()))?
 }
 
 /// Loads a subtitle file the person picked and remembers it for this video.
